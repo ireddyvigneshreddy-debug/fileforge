@@ -520,6 +520,38 @@ export const TOOLS: ToolDefinition[] = [
 
   // ================= UTILITIES & SECURITY =================
   {
+    id: 'fraud-detector',
+    slug: 'fraud-detector',
+    name: 'Fraud & Tamper Detector',
+    category: 'utility',
+    description: 'Detect edited PDFs, fake scans, metadata spoofing & pixel tampering.',
+    longDescription:
+      'Run 100% in-browser forensic checks on PDFs and images to spot silent edits, Photoshop/Canva re-saves, font/whiteout anomalies, and ELA pixel splicing.',
+    icon: 'ShieldAlert',
+    badge: 'New',
+    accept: ['.pdf', 'application/pdf', 'image/*', '.jpg', '.jpeg', '.png', '.webp'],
+    maxFiles: 1,
+    actionLabel: 'Run Forensic Scan',
+    keywords: [
+      'fraud',
+      'fake',
+      'tamper',
+      'forensic',
+      'verify',
+      'edited pdf',
+      'ela',
+      'authentic',
+      'bank statement',
+      'certificate',
+    ],
+    features: [
+      'PDF revision & %%EOF trail',
+      'Metadata & editor software audit',
+      'Font & whiteout overlay check',
+      'Visual ELA pixel heatmap',
+    ],
+  },
+  {
     id: 'compress-files',
     slug: 'compress-files',
     name: 'Compress Any File',

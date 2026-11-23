@@ -15,6 +15,7 @@ import { TOOLS, CATEGORIES, ToolCategory, ToolDefinition } from '@/lib/tools-reg
 import {
   Search,
   ShieldCheck,
+  ShieldAlert,
   Zap,
   Sparkles,
   Flame,
@@ -23,6 +24,10 @@ import {
   UploadCloud,
   Layers,
   ArrowRight,
+  History,
+  FileCode,
+  Type,
+  Activity,
 } from 'lucide-react';
 
 export default function HomePage() {
@@ -112,6 +117,7 @@ export default function HomePage() {
 
   const popularTools = useMemo(() => {
     const popularSlugs = [
+      'fraud-detector',
       'reorder-pdf',
       'batch-pipeline',
       'ocr-extract-text',
@@ -251,6 +257,7 @@ export default function HomePage() {
           <div className="flex flex-wrap items-center justify-center gap-2 pt-1 text-xs">
             <span className="text-slate-500 text-[11px] font-medium mr-1">Trending:</span>
             {[
+              { name: '🛡️ Detect Fake Docs', slug: 'fraud-detector' },
               { name: '📑 Reorder & Replace Pages', slug: 'reorder-pdf' },
               { name: '🔄 Batch Pipeline', slug: 'batch-pipeline' },
               { name: '👁️ OCR Scanner', slug: 'ocr-extract-text' },
@@ -346,6 +353,85 @@ export default function HomePage() {
             <div className="hidden md:block">
               <Hero3DStage />
             </div>
+
+            {/* FEATURED SPOTLIGHT BANNER: FRAUD & TAMPER DETECTOR */}
+            <section className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
+              <div className="relative overflow-hidden rounded-3xl glass-panel bg-slate-900/75 border border-cyan-500/25 p-6 sm:p-8 lg:p-10 shadow-2xl transition-all duration-300 hover:border-cyan-500/40 group">
+                {/* Subtle cyan/rose/emerald ambient glows */}
+                <div className="absolute -top-20 -right-20 w-80 h-80 bg-cyan-500/10 rounded-full blur-3xl pointer-events-none group-hover:bg-cyan-500/15 transition-all duration-700" />
+                <div className="absolute -bottom-20 -left-20 w-80 h-80 bg-rose-500/10 rounded-full blur-3xl pointer-events-none group-hover:bg-rose-500/15 transition-all duration-700" />
+                <div className="absolute top-1/2 left-1/3 -translate-y-1/2 w-64 h-64 bg-emerald-500/5 rounded-full blur-3xl pointer-events-none" />
+
+                <div className="relative z-10 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-6 lg:gap-8">
+                  {/* Left Column: Eyebrow, Headline, Subtext & 4 Capability Pills */}
+                  <div className="space-y-4 max-w-2xl">
+                    <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-cyan-500/10 border border-cyan-500/30 text-cyan-300 text-xs font-semibold">
+                      <span className="w-2 h-2 rounded-full bg-emerald-400 animate-ping" />
+                      <ShieldAlert className="w-3.5 h-3.5 text-cyan-400" />
+                      <span>NEW • 100% CLIENT-SIDE FORENSIC SCANNER</span>
+                    </div>
+
+                    <div className="space-y-2">
+                      <h2 className="text-2xl sm:text-3xl lg:text-4xl font-black text-white tracking-tight leading-tight">
+                        Detect Edited PDFs &amp; Fake Documents Instantly
+                      </h2>
+                      <p className="text-sm sm:text-base text-slate-300 leading-relaxed">
+                        Drop any bank statement, marksheet, certificate, invoice, or ID photo to uncover silent revisions, Photoshop/Canva edits, whiteout overlays, and pixel splicing — with 0 KB uploaded to any server.
+                      </p>
+                    </div>
+
+                    {/* 4 Compact Capability Pills */}
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-1">
+                      <div className="flex items-center gap-2.5 px-3 py-2 rounded-xl bg-slate-950/60 border border-white/10 text-xs text-slate-200">
+                        <History className="w-4 h-4 text-cyan-400 shrink-0" />
+                        <div>
+                          <span className="font-semibold text-white">PDF Revision Trail</span>
+                          <span className="text-[11px] text-slate-400 block sm:inline sm:ml-1.5">(multi-save %%EOF check)</span>
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-2.5 px-3 py-2 rounded-xl bg-slate-950/60 border border-white/10 text-xs text-slate-200">
+                        <FileCode className="w-4 h-4 text-rose-400 shrink-0" />
+                        <div>
+                          <span className="font-semibold text-white">Editor &amp; Metadata Audit</span>
+                          <span className="text-[11px] text-slate-400 block sm:inline sm:ml-1.5">(Photoshop/Canva/date mismatches)</span>
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-2.5 px-3 py-2 rounded-xl bg-slate-950/60 border border-white/10 text-xs text-slate-200">
+                        <Type className="w-4 h-4 text-amber-400 shrink-0" />
+                        <div>
+                          <span className="font-semibold text-white">Font &amp; Whiteout Check</span>
+                          <span className="text-[11px] text-slate-400 block sm:inline sm:ml-1.5">(altered numbers &amp; hidden overlays)</span>
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-2.5 px-3 py-2 rounded-xl bg-slate-950/60 border border-white/10 text-xs text-slate-200">
+                        <Activity className="w-4 h-4 text-emerald-400 shrink-0" />
+                        <div>
+                          <span className="font-semibold text-white">ELA Pixel Heatmap</span>
+                          <span className="text-[11px] text-slate-400 block sm:inline sm:ml-1.5">(visual splice &amp; stamp detector)</span>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Right Column: Primary CTA & Zero Cloud Uploads Status Pill */}
+                  <div className="flex flex-col sm:flex-row lg:flex-col items-start lg:items-end justify-center gap-3.5 shrink-0">
+                    <Link
+                      href="/tools/fraud-detector"
+                      className="btn-3d w-full sm:w-auto px-6 py-3.5 rounded-2xl bg-gradient-to-r from-blue-600 to-cyan-500 hover:from-blue-500 hover:to-cyan-400 text-white font-bold text-sm shadow-xl shadow-cyan-500/20 flex items-center justify-center gap-2.5 transition-all duration-300 hover:scale-105 active:scale-95 group"
+                    >
+                      <ShieldAlert className="w-4 h-4 text-cyan-200" />
+                      <span>Scan a Document Now</span>
+                      <ArrowRight className="w-4 h-4 text-white group-hover:translate-x-1 transition-transform" />
+                    </Link>
+
+                    <div className="inline-flex items-center gap-2 px-3 py-1.5 rounded-xl bg-emerald-500/10 border border-emerald-500/20 text-emerald-400 text-xs font-medium">
+                      <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
+                      <span>Zero Cloud Uploads • 100% Private</span>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </section>
 
             {/* PINNED / FAVORITES SECTION (Shown if user has pinned tools) */}
             {favoriteTools.length > 0 && (

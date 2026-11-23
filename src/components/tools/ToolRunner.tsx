@@ -14,6 +14,7 @@ import * as ArchiveEngine from '@/lib/archive-engine';
 import * as CryptoEngine from '@/lib/crypto-engine';
 import { ClientSideOCRScanner } from '@/components/ocr/ClientSideOCRScanner';
 import { BatchPipelineStudio } from '@/components/pipeline/BatchPipelineStudio';
+import { FraudDetectorWorkspace } from '@/components/tools/FraudDetectorWorkspace';
 import { FeedbackReportBlock } from '@/components/common/FeedbackReportBlock';
 import { PDFPageReorderGrid } from '@/components/tools/PDFPageReorderGrid';
 
@@ -2419,6 +2420,9 @@ export const ToolRunner: React.FC<ToolRunnerProps> = ({ tool }) => {
   }
   if (tool.id === 'batch-pipeline') {
     return <BatchPipelineStudio />;
+  }
+  if (tool.slug === 'fraud-detector' || tool.id === 'fraud-detector') {
+    return <FraudDetectorWorkspace />;
   }
   return <StandardToolRunner tool={tool} />;
 };

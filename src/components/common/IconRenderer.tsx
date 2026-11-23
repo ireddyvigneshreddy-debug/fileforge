@@ -42,6 +42,7 @@ import {
   FileSearch,
   KeyRound,
   SplitSquareVertical,
+  ShieldAlert,
   LucideIcon,
 } from 'lucide-react';
 
@@ -50,6 +51,7 @@ const iconMap: Record<string, LucideIcon> = {
   Image: ImageIcon,
   FileSpreadsheet,
   ShieldCheck,
+  ShieldAlert,
   Combine,
   Scissors,
   Camera,
