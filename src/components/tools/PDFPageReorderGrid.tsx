@@ -27,6 +27,7 @@ import {
   Upload,
 } from 'lucide-react';
 import { ReorderPagePlanItem } from '@/lib/pdf-engine';
+import { openPdfDocument, destroyPdfDocument, yieldToMain } from '@/lib/pdfjs-client';
 
 export interface PageReorderItem {
   id: string;
@@ -137,11 +138,7 @@ export const PDFPageReorderGrid: React.FC<PDFPageReorderGridProps> = ({
     return () => {
       revokeAllCustomImageUrls();
       if (pdfDocRef.current) {
-        try {
-          pdfDocRef.current.destroy();
-        } catch (e) {
-          console.warn('PDFDoc destroy fallback:', e);
-        }
+        void destroyPdfDocument(pdfDocRef.current);
         pdfDocRef.current = null;
       }
     };
@@ -218,24 +215,12 @@ export const PDFPageReorderGrid: React.FC<PDFPageReorderGridProps> = ({
         const arrayBuffer = await file.arrayBuffer();
         if (currentAbort.aborted || !isMounted) return;
 
-        // Dynamically import pdfjs
-        const pdfjs = await import('pdfjs-dist/build/pdf.mjs');
-        if (!pdfjs.GlobalWorkerOptions.workerSrc) {
-          if (typeof window !== 'undefined') {
-            pdfjs.GlobalWorkerOptions.workerSrc = `${window.location.origin}/pdf.worker.min.mjs`;
-          } else {
-            pdfjs.GlobalWorkerOptions.workerSrc = `https://cdn.jsdelivr.net/npm/pdfjs-dist@${pdfjs.version}/build/pdf.worker.min.mjs`;
-          }
+        const opened = await openPdfDocument(arrayBuffer);
+        const pdfDoc = opened.doc;
+        if (currentAbort.aborted || !isMounted) {
+          await destroyPdfDocument(pdfDoc);
+          return;
         }
-
-        const loadingTask = pdfjs.getDocument({
-          data: new Uint8Array(arrayBuffer),
-          cMapUrl: 'https://cdn.jsdelivr.net/npm/pdfjs-dist@6.5.438/cmaps/',
-          cMapPacked: true,
-        });
-
-        const pdfDoc = await loadingTask.promise;
-        if (currentAbort.aborted || !isMounted) return;
 
         pdfDocRef.current = pdfDoc;
         const numPages = pdfDoc.numPages;
@@ -284,7 +269,7 @@ export const PDFPageReorderGrid: React.FC<PDFPageReorderGridProps> = ({
               ctx.fillRect(0, 0, canvas.width, canvas.height);
 
               // eslint-disable-next-line @typescript-eslint/no-explicit-any
-              const renderTask = page.render({ canvasContext: ctx, viewport } as any);
+              const renderTask = page.render({ canvas, canvasContext: ctx, viewport, background: '#ffffff' } as any);
 
               // 3.5s timeout safeguard per page so complex pages never freeze the pipeline
               await Promise.race([
@@ -324,7 +309,7 @@ export const PDFPageReorderGrid: React.FC<PDFPageReorderGridProps> = ({
           setLoadProgress({ current: i, total: numPages });
 
           // Micro-yield main thread every page so UI gestures and drags remain 100% fluid
-          await new Promise((resolve) => setTimeout(resolve, 15));
+          await yieldToMain();
         }
       } catch (err: unknown) {
         if (!currentAbort.aborted && isMounted) {
@@ -344,11 +329,7 @@ export const PDFPageReorderGrid: React.FC<PDFPageReorderGridProps> = ({
       isMounted = false;
       currentAbort.aborted = true;
       if (pdfDocRef.current) {
-        try {
-          pdfDocRef.current.destroy();
-        } catch {
-          // ignore
-        }
+        void destroyPdfDocument(pdfDocRef.current);
         pdfDocRef.current = null;
       }
     };
@@ -367,8 +348,10 @@ export const PDFPageReorderGrid: React.FC<PDFPageReorderGridProps> = ({
 
     if (pdfDocRef.current && item.originalIndex >= 0) {
       setIsZoomLoading(true);
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      let page: any = null;
       try {
-        const page = await pdfDocRef.current.getPage(item.originalPageNumber);
+        page = await pdfDocRef.current.getPage(item.originalPageNumber);
         const unscaledViewport = page.getViewport({ scale: 1.0 });
         const targetWidth = Math.min(800, window.innerWidth * 0.9);
         const scale = targetWidth / Math.max(1, unscaledViewport.width);
@@ -383,13 +366,16 @@ export const PDFPageReorderGrid: React.FC<PDFPageReorderGridProps> = ({
           ctx.fillStyle = '#ffffff';
           ctx.fillRect(0, 0, canvas.width, canvas.height);
           // eslint-disable-next-line @typescript-eslint/no-explicit-any
-          await (page.render({ canvasContext: ctx, viewport } as any) as any).promise;
+          await (page.render({ canvas, canvasContext: ctx, viewport, background: '#ffffff' } as any) as any).promise;
           const highRes = canvas.toDataURL('image/jpeg', 0.9);
           setZoomHighResUrl(highRes);
         }
       } catch (e) {
         console.warn('High-res render fallback:', e);
       } finally {
+        if (page && typeof page.cleanup === 'function') {
+          page.cleanup();
+        }
         setIsZoomLoading(false);
       }
     }

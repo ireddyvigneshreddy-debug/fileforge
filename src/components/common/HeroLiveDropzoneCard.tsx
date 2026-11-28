@@ -2,6 +2,7 @@
 
 import React, { useState, useRef } from 'react';
 import Link from 'next/link';
+import { setPendingFiles } from '@/lib/pending-file-store';
 import {
   UploadCloud,
   FileText,
@@ -129,65 +130,102 @@ export const HeroLiveDropzoneCard: React.FC = () => {
       ];
     }
 
-    // Office & Spreadsheets
+    // Spreadsheets & CSV
     if (/\.(xlsx?|csv)$/i.test(name)) {
+      const isCsv = name.endsWith('.csv');
       return [
         {
           name: 'Excel to PDF',
           slug: 'excel-to-pdf',
-          desc: 'Render spreadsheet tables into formatted PDF',
+          desc: 'Render spreadsheet tables into paginated PDF',
           icon: 'FileText',
           badge: 'Formatted',
           color: 'from-cyan-400 to-blue-600',
         },
+        isCsv
+          ? {
+              name: 'CSV to Excel',
+              slug: 'csv-to-excel',
+              desc: 'Convert CSV into formatted XLSX workbook',
+              icon: 'FileSpreadsheet',
+              color: 'from-amber-500 to-emerald-500',
+            }
+          : {
+              name: 'Excel to CSV',
+              slug: 'excel-to-csv',
+              desc: 'Convert workbook sheets to clean comma-separated CSV',
+              icon: 'FileSpreadsheet',
+              color: 'from-amber-500 to-emerald-500',
+            },
         {
-          name: 'Excel to CSV',
-          slug: 'excel-to-csv',
-          desc: 'Convert workbook sheets to clean comma-separated CSV',
+          name: 'JSON ⇄ CSV Converter',
+          slug: 'json-to-csv',
+          desc: 'Transform structured rows between JSON and CSV',
           icon: 'FileSpreadsheet',
-          color: 'from-amber-500 to-emerald-500',
-        },
-        {
-          name: 'Excel to PDF',
-          slug: 'excel-to-pdf',
-          desc: 'Render spreadsheet tables into formatted PDF',
-          icon: 'FileText',
           color: 'from-emerald-500 to-teal-500',
         },
         {
-          name: 'Batch Pipeline',
-          slug: 'batch-pipeline',
-          desc: 'Process multiple sheets in a sequential batch',
-          icon: 'Sparkles',
+          name: 'File Inspector',
+          slug: 'file-inspector',
+          desc: 'Inspect file bytes, headers & checksums offline',
+          icon: 'FileText',
           color: 'from-indigo-500 to-purple-500',
         },
       ];
     }
 
-    // Word / Docs
-    if (/\.(docx?|txt|md|json)$/i.test(name)) {
+    // PowerPoint Presentations
+    if (/\.pptx?$/i.test(name)) {
       return [
         {
-          name: 'OCR Text Extractor',
-          slug: 'ocr-extract-text',
-          desc: 'Extract clean selectable text and searchable layers',
-          icon: 'Scan',
-          badge: 'Extract',
+          name: 'PowerPoint to PDF',
+          slug: 'ppt-to-pdf',
+          desc: 'Render presentation slides into high-fidelity PDF',
+          icon: 'FileText',
+          badge: 'Slides',
           color: 'from-cyan-400 to-blue-600',
         },
         {
+          name: 'File Inspector',
+          slug: 'file-inspector',
+          desc: 'Inspect deck structure & binary signatures offline',
+          icon: 'FileText',
+          color: 'from-indigo-500 to-purple-500',
+        },
+      ];
+    }
+
+    // Word / Docs / Markdown / Text / JSON
+    if (/\.(docx?|txt|md|markdown|json)$/i.test(name)) {
+      return [
+        {
           name: 'Word to PDF',
           slug: 'word-to-pdf',
-          desc: 'Compile document formatting into crisp PDF',
+          desc: 'Compile document formatting, tables & images into PDF',
           icon: 'FileText',
+          badge: 'Structured',
           color: 'from-blue-500 to-indigo-500',
         },
         {
           name: 'Markdown to PDF',
           slug: 'markdown-to-pdf',
-          desc: 'Render Markdown syntax into typography document',
+          desc: 'Render Markdown headings, code & tables into PDF',
           icon: 'FileText',
           color: 'from-purple-500 to-pink-500',
+        },
+        {
+          name: 'JSON ⇄ CSV Converter',
+          slug: 'json-to-csv',
+          desc: 'Convert structured JSON arrays to CSV or back',
+          icon: 'FileSpreadsheet',
+          color: 'from-amber-500 to-emerald-500',
+        },
+        {
+          name: 'Text Diff Checker',
+          slug: 'text-diff',
+          desc: 'Compare text against another revision line-by-line',
+          icon: 'FileText',
+          color: 'from-cyan-400 to-blue-600',
         },
       ];
     }
@@ -341,6 +379,9 @@ export const HeroLiveDropzoneCard: React.FC = () => {
                 <Link
                   key={rec.slug}
                   href={`/tools/${rec.slug}`}
+                  onClick={() => {
+                    if (file) setPendingFiles([file]);
+                  }}
                   className="p-3.5 rounded-2xl bg-slate-950/70 hover:bg-blue-600/15 border border-white/10 hover:border-cyan-400/40 transition group flex items-center justify-between cursor-pointer"
                 >
                   <div className="flex items-center gap-3 truncate text-left">

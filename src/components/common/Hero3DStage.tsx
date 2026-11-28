@@ -3,6 +3,7 @@
 import React, { useState, useRef, useEffect } from 'react';
 import Link from 'next/link';
 import { Camera, FileText, Lock, Sparkles, Zap, ArrowRight, Shield, Layers, Scan } from 'lucide-react';
+import { TOOLS } from '@/lib/tools-registry';
 
 export const Hero3DStage: React.FC = () => {
   const containerRef = useRef<HTMLDivElement>(null);
@@ -234,7 +235,7 @@ export const Hero3DStage: React.FC = () => {
           <div className="flex items-center justify-between text-xs font-bold text-cyan-400 relative z-10 pt-2 border-t border-white/10" style={{ transform: 'translateZ(25px)' }}>
             <span className="text-[11px] text-slate-400 font-normal">Offline Ready Engine</span>
             <span className="flex items-center gap-1 group-hover:translate-x-1.5 transition-transform text-white group-hover:text-cyan-300">
-              Open 46 Tools <ArrowRight className="w-4 h-4 text-cyan-400" />
+              Open {TOOLS.length} Tools <ArrowRight className="w-4 h-4 text-cyan-400" />
             </span>
           </div>
         </Link>

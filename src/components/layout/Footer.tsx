@@ -4,6 +4,7 @@ import React, { useState } from 'react';
 import Link from 'next/link';
 import { ShieldCheck, Mail, Bug, Copy, Check, MessageSquare } from 'lucide-react';
 import { BrandLogo } from '@/components/common/BrandLogo';
+import { TOOLS } from '@/lib/tools-registry';
 
 const DEVELOPER_EMAIL = 'ireddyvigneshreddy@gmail.com';
 
@@ -81,24 +82,44 @@ export const Footer: React.FC = () => {
           <div className="flex items-center gap-2.5 text-slate-400">
             <BrandLogo size={22} glow={false} />
             <span className="font-semibold text-white">FileForge Pro</span>
-            <span>&mdash; 51 Private Local-First Tools</span>
+            <span>&mdash; {TOOLS.length} Private Local-First Tools</span>
           </div>
 
           {/* Minimal Navigation */}
           <div className="flex items-center gap-4 text-slate-400">
-            <Link href="/#ai" className="hover:text-white transition">
+            <Link
+              href="/#ai"
+              onClick={() => window.dispatchEvent(new CustomEvent('fileforge:category', { detail: 'ai' }))}
+              className="hover:text-white transition"
+            >
               AI &amp; OCR
             </Link>
-            <Link href="/#pdf" className="hover:text-white transition">
+            <Link
+              href="/#pdf"
+              onClick={() => window.dispatchEvent(new CustomEvent('fileforge:category', { detail: 'pdf' }))}
+              className="hover:text-white transition"
+            >
               PDF
             </Link>
-            <Link href="/#image" className="hover:text-white transition">
+            <Link
+              href="/#image"
+              onClick={() => window.dispatchEvent(new CustomEvent('fileforge:category', { detail: 'image' }))}
+              className="hover:text-white transition"
+            >
               Image
             </Link>
-            <Link href="/#document" className="hover:text-white transition">
+            <Link
+              href="/#document"
+              onClick={() => window.dispatchEvent(new CustomEvent('fileforge:category', { detail: 'document' }))}
+              className="hover:text-white transition"
+            >
               Office
             </Link>
-            <Link href="/#utility" className="hover:text-white transition">
+            <Link
+              href="/#utility"
+              onClick={() => window.dispatchEvent(new CustomEvent('fileforge:category', { detail: 'utility' }))}
+              className="hover:text-white transition"
+            >
               Security
             </Link>
           </div>

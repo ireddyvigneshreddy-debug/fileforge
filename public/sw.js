@@ -1,5 +1,5 @@
 // FileForge Pro Service Worker - Offline-First PWA Cache
-const CACHE_NAME = 'fileforge-v13';
+const CACHE_NAME = 'fileforge-v14';
 
 const STATIC_PRECACHE = [
   '/',
@@ -17,6 +17,9 @@ const STATIC_PRECACHE = [
 ];
 
 const TOOL_SLUGS = [
+  'fraud-detector',
+  'ocr-extract-text',
+  'batch-pipeline',
   'scan-to-pdf',
   'merge-pdf',
   'split-pdf',
@@ -150,12 +153,15 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // 2. Static Assets (Next.js static chunks, worker files, images, icons)
+  // 2. Static Assets (Next.js static chunks, worker files, pdfjs cmaps/fonts/wasm, images, icons)
   const isStaticAsset =
     url.pathname.startsWith('/_next/static/') ||
+    url.pathname.startsWith('/pdfjs/') ||
     url.pathname.startsWith('/icons/') ||
     url.pathname.endsWith('.js') ||
     url.pathname.endsWith('.mjs') ||
+    url.pathname.endsWith('.wasm') ||
+    url.pathname.endsWith('.bcmap') ||
     url.pathname.endsWith('.css') ||
     url.pathname.endsWith('.svg') ||
     url.pathname.endsWith('.png') ||

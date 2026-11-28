@@ -16,29 +16,39 @@ export function isAlreadyCompressedFile(filename: string): boolean {
   return INCOMPRESSIBLE_EXTENSIONS.has(ext);
 }
 
-// 1. CREATE ZIP ARCHIVE
+// 1. CREATE ZIP ARCHIVE (Honors compressionLevel 1-9 cleanly)
 export async function createZipArchive(
   files: File[],
-  compressionLevel: number = 6 // 1-9
+  compressionLevel: number = 6
 ): Promise<{ blob: Blob; size: number }> {
+  const level = Math.max(1, Math.min(9, Math.round(compressionLevel)));
   const zip = new JSZip();
+  const seenNames = new Map<string, number>();
   let hasCompressible = false;
 
   for (const file of files) {
+    let name = file.name;
+    const count = seenNames.get(name) || 0;
+    if (count > 0) {
+      const extMatch = name.match(/^(.*?)(\.[^.]+)?$/);
+      name = `${extMatch?.[1] || name} (${count})${extMatch?.[2] || ''}`;
+    }
+    seenNames.set(file.name, count + 1);
+
     const arrayBuffer = await file.arrayBuffer();
-    const isComp = isAlreadyCompressedFile(file.name);
+    const isComp = isAlreadyCompressedFile(name);
     if (!isComp) hasCompressible = true;
 
-    zip.file(file.name, arrayBuffer, {
+    zip.file(name, arrayBuffer, {
       compression: isComp ? 'STORE' : 'DEFLATE',
-      compressionOptions: isComp ? undefined : { level: Math.min(compressionLevel, 6) },
+      compressionOptions: isComp ? undefined : { level },
     });
   }
 
   const zipBlob = await zip.generateAsync({
     type: 'blob',
     compression: hasCompressible ? 'DEFLATE' : 'STORE',
-    compressionOptions: hasCompressible ? { level: Math.min(compressionLevel, 6) } : undefined,
+    compressionOptions: hasCompressible ? { level } : undefined,
   });
 
   return { blob: zipBlob, size: zipBlob.size };
@@ -51,7 +61,6 @@ export async function inspectZipArchive(file: File): Promise<ZipEntryInfo[]> {
   const entries: ZipEntryInfo[] = [];
 
   zip.forEach((relativePath, zipEntry) => {
-    // Access uncompressed size from JSZip internal or default
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     const uncompressedSize = (zipEntry as any)._data?.uncompressedSize || 0;
     entries.push({
@@ -88,7 +97,6 @@ export async function extractAllFromZip(
   return extracted;
 }
 
-
 // 4. COMPRESS SINGLE FILE WITH GZIP STREAM
 export async function compressFileGzip(file: File): Promise<{ blob: Blob; size: number }> {
   if (typeof CompressionStream !== 'undefined') {
@@ -96,9 +104,8 @@ export async function compressFileGzip(file: File): Promise<{ blob: Blob; size: 
     const response = new Response(stream);
     const blob = await response.blob();
     return { blob, size: blob.size };
-  } else {
-    return createZipArchive([file], 9);
   }
+  return createZipArchive([file], 9);
 }
 
 // 5. COMPRESS MULTIPLE GENERIC FILES WITH CUSTOM STRENGTH
@@ -107,12 +114,26 @@ export async function compressGenericFiles(
   format: 'zip' | 'gzip',
   compressionLevel: number = 9
 ): Promise<{ blob: Blob; fileName: string; size: number }> {
-  if (format === 'gzip' && files.length === 1) {
-    const gz = await compressFileGzip(files[0]);
+  if (format === 'gzip') {
+    if (files.length === 1) {
+      const gz = await compressFileGzip(files[0]);
+      return {
+        blob: gz.blob,
+        fileName: `${files[0].name}.gz`,
+        size: gz.size,
+      };
+    }
+    // Compress each file to .gz and bundle them cleanly in a STORE zip
+    const gzItems: { name: string; blob: Blob }[] = [];
+    for (const f of files) {
+      const gz = await compressFileGzip(f);
+      gzItems.push({ name: `${f.name}.gz`, blob: gz.blob });
+    }
+    const bundle = await createZipFromBlobs(gzItems, compressionLevel);
     return {
-      blob: gz.blob,
-      fileName: `${files[0].name}.gz`,
-      size: gz.size,
+      blob: bundle,
+      fileName: `gzipped-bundle-${files.length}-files.zip`,
+      size: bundle.size,
     };
   }
 
@@ -130,6 +151,7 @@ export async function createZipFromBlobs(
   items: { name: string; blob: Blob }[],
   compressionLevel: number = 6
 ): Promise<Blob> {
+  const level = Math.max(1, Math.min(9, Math.round(compressionLevel)));
   const zip = new JSZip();
   const seenNames = new Map<string, number>();
   let hasCompressible = false;
@@ -149,18 +171,15 @@ export async function createZipFromBlobs(
     const isComp = isAlreadyCompressedFile(name);
     if (!isComp) hasCompressible = true;
 
-    // Use STORE for already compressed files (PDFs, JPEGs, WebPs, PNGs, etc.)
-    // Avoids heavy CPU lockups and stalls on main thread!
     zip.file(name, arrayBuffer, {
       compression: isComp ? 'STORE' : 'DEFLATE',
-      compressionOptions: isComp ? undefined : { level: 1 },
+      compressionOptions: isComp ? undefined : { level },
     });
   }
 
   return await zip.generateAsync({
     type: 'blob',
     compression: hasCompressible ? 'DEFLATE' : 'STORE',
-    compressionOptions: hasCompressible ? { level: 1 } : undefined,
+    compressionOptions: hasCompressible ? { level } : undefined,
   });
 }
-

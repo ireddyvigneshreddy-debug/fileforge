@@ -13,6 +13,7 @@ import {
   ExternalLink,
   LifeBuoy,
 } from 'lucide-react';
+import { TOOLS } from '@/lib/tools-registry';
 
 interface FeedbackReportBlockProps {
   toolName?: string;
@@ -212,7 +213,7 @@ export const FeedbackReportBlock: React.FC<FeedbackReportBlockProps> = ({
               Details or Steps to Reproduce:
             </label>
             <span className="text-[10px] text-slate-500">
-              {toolName ? `Applies to ${toolName}` : 'All 51 local-first tools'}
+              {toolName ? `Applies to ${toolName}` : `All ${TOOLS.length} local-first tools`}
             </span>
           </div>
           <textarea

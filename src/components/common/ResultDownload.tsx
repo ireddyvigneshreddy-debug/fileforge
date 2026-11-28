@@ -13,10 +13,9 @@ interface ResultDownloadProps {
 
 export const ResultDownload: React.FC<ResultDownloadProps> = ({ result, onReset }) => {
   useEffect(() => {
-    // Burst celebration confetti!
     confetti({
-      particleCount: 50,
-      spread: 60,
+      particleCount: 45,
+      spread: 55,
       origin: { y: 0.7 },
       colors: ['#3b82f6', '#06b6d4', '#8b5cf6', '#10b981'],
     });
@@ -36,8 +35,25 @@ export const ResultDownload: React.FC<ResultDownloadProps> = ({ result, onReset 
 
   const isEncryptedVault =
     result.fileName.endsWith('.fileforge') ||
-    result.fileName.endsWith('.enc') ||
-    result.fileName.includes('protected-');
+    result.fileName.endsWith('.enc');
+
+  const hasMultipleExtracted =
+    !result.fileName.endsWith('.zip') &&
+    Boolean(result.additionalFiles && result.additionalFiles.length > 1);
+
+  const handleDownloadAllIndividual = () => {
+    if (!result.additionalFiles) return;
+    result.additionalFiles.forEach((f, idx) => {
+      setTimeout(() => {
+        const a = document.createElement('a');
+        a.href = f.url;
+        a.download = f.name.split('/').pop() || f.name;
+        document.body.appendChild(a);
+        a.click();
+        document.body.removeChild(a);
+      }, idx * 140);
+    });
+  };
 
   return (
     <div className="p-6 sm:p-8 rounded-2xl bg-slate-900/90 border border-emerald-500/30 text-center space-y-6">
@@ -47,18 +63,17 @@ export const ResultDownload: React.FC<ResultDownloadProps> = ({ result, onReset 
 
       <div className="space-y-1">
         <h3 className="text-xl font-bold text-white">Your File Is Ready!</h3>
-        <p className="text-xs sm:text-sm text-slate-400">Processed in milliseconds directly in your browser.</p>
+        <p className="text-xs sm:text-sm text-slate-400">Processed directly in your browser with zero uploads.</p>
       </div>
 
-      {/* Security notice for AES-256-GCM encrypted vault (.fileforge) */}
       {isEncryptedVault && (
         <div className="p-4 rounded-xl bg-blue-950/40 border border-blue-500/30 text-left space-y-2 max-w-xl mx-auto">
           <div className="flex items-center gap-2 text-xs font-semibold text-blue-300">
             <Lock className="w-4 h-4 text-cyan-400 shrink-0" />
-            <span>Bank-Grade AES-256-GCM Encrypted Vault (.fileforge)</span>
+            <span>AES-256-GCM Encrypted Vault (.fileforge)</span>
           </div>
           <p className="text-[11px] text-slate-300 leading-relaxed">
-            Your file is strongly protected with military-grade PBKDF2 + AES-GCM encryption. Because it is a sealed vault, standard PDF viewers cannot open raw encrypted data directly. To view or extract your PDF, use FileForge&apos;s{' '}
+            Your file is sealed in an AES-256-GCM vault. To decrypt and restore the PDF, use FileForge&apos;s{' '}
             <Link href="/tools/unlock-pdf" className="text-cyan-400 underline font-semibold hover:text-cyan-300">
               Unlock PDF
             </Link>{' '}
@@ -71,9 +86,8 @@ export const ResultDownload: React.FC<ResultDownloadProps> = ({ result, onReset 
         </div>
       )}
 
-      {/* File Size Comparison Badge */}
       {result.originalSize > 0 && (
-        <div className="inline-flex items-center gap-3 p-3 rounded-xl bg-slate-950/60 border border-white/10 text-xs">
+        <div className="inline-flex flex-wrap items-center justify-center gap-3 p-3 rounded-xl bg-slate-950/60 border border-white/10 text-xs">
           <div className="text-slate-400">
             <span>Original: </span>
             <span className="font-semibold text-slate-300">{formatSize(result.originalSize)}</span>
@@ -94,20 +108,30 @@ export const ResultDownload: React.FC<ResultDownloadProps> = ({ result, onReset 
         </div>
       )}
 
-      {/* Action Buttons */}
       <div className="flex flex-col sm:flex-row items-center justify-center gap-3 pt-2">
-        <a
-          href={result.downloadUrl}
-          download={result.fileName}
-          className="w-full sm:w-auto px-7 py-3 rounded-xl bg-gradient-to-r from-emerald-500 to-teal-500 hover:from-emerald-400 hover:to-teal-400 text-slate-950 font-bold text-sm shadow-lg shadow-emerald-500/20 flex items-center justify-center gap-2 transition hover:scale-105 active:scale-95"
-        >
-          <Download className="w-4 h-4" />
-          <span>
-            {result.additionalFiles && result.additionalFiles.length > 1
-              ? `Download All (${result.fileName.endsWith('.zip') ? 'ZIP' : 'Bundle'})`
-              : `Download ${result.fileName}`}
-          </span>
-        </a>
+        {hasMultipleExtracted ? (
+          <button
+            type="button"
+            onClick={handleDownloadAllIndividual}
+            className="w-full sm:w-auto px-7 py-3 rounded-xl bg-gradient-to-r from-emerald-500 to-teal-500 hover:from-emerald-400 hover:to-teal-400 text-slate-950 font-bold text-sm shadow-lg shadow-emerald-500/20 flex items-center justify-center gap-2 transition hover:scale-105 active:scale-95 cursor-pointer"
+          >
+            <Download className="w-4 h-4" />
+            <span>Download All ({result.additionalFiles!.length} Files)</span>
+          </button>
+        ) : (
+          <a
+            href={result.downloadUrl}
+            download={result.fileName}
+            className="w-full sm:w-auto px-7 py-3 rounded-xl bg-gradient-to-r from-emerald-500 to-teal-500 hover:from-emerald-400 hover:to-teal-400 text-slate-950 font-bold text-sm shadow-lg shadow-emerald-500/20 flex items-center justify-center gap-2 transition hover:scale-105 active:scale-95"
+          >
+            <Download className="w-4 h-4" />
+            <span>
+              {result.additionalFiles && result.additionalFiles.length > 1
+                ? `Download All (${result.fileName.endsWith('.zip') ? 'ZIP' : 'Bundle'})`
+                : `Download ${result.fileName}`}
+            </span>
+          </a>
+        )}
 
         {result.previewUrl && !isEncryptedVault && (
           <a
@@ -124,20 +148,19 @@ export const ResultDownload: React.FC<ResultDownloadProps> = ({ result, onReset 
         <button
           type="button"
           onClick={onReset}
-          className="w-full sm:w-auto px-5 py-3 rounded-xl bg-white/5 hover:bg-white/10 text-slate-300 hover:text-white border border-white/10 text-sm font-medium flex items-center justify-center gap-2 transition"
+          className="w-full sm:w-auto px-5 py-3 rounded-xl bg-white/5 hover:bg-white/10 text-slate-300 hover:text-white border border-white/10 text-sm font-medium flex items-center justify-center gap-2 transition cursor-pointer"
         >
           <RotateCcw className="w-4 h-4 text-slate-400" />
           <span>Process Another</span>
         </button>
       </div>
 
-      {/* Direct Feedback & Fix Request Link */}
       <div className="pt-2 text-center">
         <a
           href={`mailto:ireddyvigneshreddy@gmail.com?subject=${encodeURIComponent(
             `[FileForge Result Feedback] Report on ${result.fileName}`
           )}&body=${encodeURIComponent(
-            `Hello Vignesh,\n\nI processed "${result.fileName}" on FileForge Pro.\n- Original Size: ${formatSize(result.originalSize)}\n- Result Size: ${formatSize(result.newSize)}\n\nIssue / Feedback:\n(Describe if anything was blurry, unexpected size, or not working as expected...)\n`
+            `Hello Vignesh,\n\nI processed "${result.fileName}" on FileForge Pro.\n- Original Size: ${formatSize(result.originalSize)}\n- Result Size: ${formatSize(result.newSize)}\n\nIssue / Feedback:\n`
           )}`}
           className="inline-flex items-center gap-1.5 text-[11px] text-slate-400 hover:text-cyan-400 transition"
         >
@@ -147,7 +170,6 @@ export const ResultDownload: React.FC<ResultDownloadProps> = ({ result, onReset 
         </a>
       </div>
 
-      {/* Additional Files (e.g. for batch processing or split ZIP) */}
       {result.additionalFiles && result.additionalFiles.length > 0 && (
         <div className="pt-4 border-t border-white/10 text-left space-y-2">
           <div className="flex items-center justify-between">
@@ -175,7 +197,7 @@ export const ResultDownload: React.FC<ResultDownloadProps> = ({ result, onReset 
                 </div>
                 <a
                   href={f.url}
-                  download={f.name}
+                  download={f.name.split('/').pop() || f.name}
                   className="px-2.5 py-1 rounded bg-blue-500/10 hover:bg-blue-500/20 text-blue-400 hover:text-blue-300 text-[11px] font-semibold transition"
                 >
                   Download

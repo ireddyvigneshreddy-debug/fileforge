@@ -3,24 +3,21 @@
 import React, { useState, useRef, useEffect, useCallback } from 'react';
 import {
   Layers,
-  ArrowRight,
   UploadCloud,
-  CheckCircle2,
-  Lock,
-  Stamp,
-  Minimize2,
   FileText,
   Download,
   Trash2,
   Play,
   RotateCcw,
   Sparkles,
-  ShieldCheck,
   FolderArchive,
+  AlertCircle,
+  X,
 } from 'lucide-react';
 import * as PDFEngine from '@/lib/pdf-engine';
 import * as ImageEngine from '@/lib/image-engine';
 import * as ArchiveEngine from '@/lib/archive-engine';
+import { consumePendingFiles } from '@/lib/pending-file-store';
 
 interface PipelineStep {
   id: string;
@@ -34,13 +31,16 @@ export const BatchPipelineStudio: React.FC = () => {
   const [files, setFiles] = useState<File[]>([]);
   const [watermarkText, setWatermarkText] = useState('CONFIDENTIAL');
   const [encryptPassword, setEncryptPassword] = useState('');
+  const [compressTargetKb, setCompressTargetKb] = useState<number>(0); // 0 = smart lossless/image compaction
   const [isProcessing, setIsProcessing] = useState(false);
   const [progress, setProgress] = useState(0);
   const [statusMsg, setStatusMsg] = useState('');
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [outputZip, setOutputZip] = useState<{ blob: Blob; url: string; size: number; count: number } | null>(null);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
   const activeUrlsRef = useRef<Set<string>>(new Set());
+  const abortRef = useRef<AbortController | null>(null);
 
   const registerUrl = useCallback((url: string) => {
     activeUrlsRef.current.add(url);
@@ -59,46 +59,49 @@ export const BatchPipelineStudio: React.FC = () => {
   }, []);
 
   useEffect(() => {
+    const pending = consumePendingFiles(50);
+    if (pending.length > 0) {
+      setFiles(pending);
+    }
     return () => {
       revokeAllUrls();
+      if (abortRef.current) abortRef.current.abort();
     };
   }, [revokeAllUrls]);
 
-  // Pipeline configuration steps
   const [steps, setSteps] = useState<PipelineStep[]>([
     {
       id: 'compress',
       name: '1. Compress & Optimize',
-      desc: 'Smart lossless stream compaction and image optimization',
+      desc: 'Vector-safe stream compaction or optional target KB limit',
       icon: 'Minimize2',
       enabled: true,
     },
     {
       id: 'watermark',
       name: '2. Stamp Watermark',
-      desc: 'Add custom security or confidential watermark banner',
+      desc: 'Add centered security or confidential watermark banner',
       icon: 'Stamp',
       enabled: true,
     },
     {
       id: 'encrypt',
-      name: '3. Encrypt & Protect',
-      desc: 'Add password protection to generated PDFs',
+      name: '3. Password-Protect PDF',
+      desc: 'Protect generated PDFs with standard PDF password security',
       icon: 'Lock',
       enabled: false,
     },
   ]);
 
   const toggleStep = (id: string) => {
-    setSteps((prev) =>
-      prev.map((s) => (s.id === id ? { ...s, enabled: !s.enabled } : s))
-    );
+    setSteps((prev) => prev.map((s) => (s.id === id ? { ...s, enabled: !s.enabled } : s)));
   };
 
   const handleFiles = (newFiles: FileList | null) => {
     if (!newFiles) return;
     revokeAllUrls();
-    setFiles((prev) => [...prev, ...Array.from(newFiles)]);
+    setErrorMsg(null);
+    setFiles((prev) => [...prev, ...Array.from(newFiles)].slice(0, 50));
     setOutputZip(null);
   };
 
@@ -106,9 +109,30 @@ export const BatchPipelineStudio: React.FC = () => {
     setFiles((prev) => prev.filter((_, i) => i !== idx));
   };
 
+  const handleCancel = () => {
+    if (abortRef.current) {
+      abortRef.current.abort();
+      abortRef.current = null;
+    }
+    setIsProcessing(false);
+    setProgress(0);
+    setStatusMsg('');
+  };
+
   const runPipeline = async () => {
     if (files.length === 0 || isProcessing) return;
 
+    const encryptStep = steps.find((s) => s.id === 'encrypt');
+    if (encryptStep?.enabled && !encryptPassword) {
+      setErrorMsg('Please enter an encryption password or disable Step 3 (Password-Protect PDF).');
+      return;
+    }
+
+    if (abortRef.current) abortRef.current.abort();
+    const controller = new AbortController();
+    abortRef.current = controller;
+
+    setErrorMsg(null);
     setIsProcessing(true);
     setProgress(5);
     setStatusMsg('Initializing sequential pipeline execution...');
@@ -117,6 +141,7 @@ export const BatchPipelineStudio: React.FC = () => {
       const processedFiles: { name: string; blob: Blob; url: string; size: number }[] = [];
 
       for (let i = 0; i < files.length; i++) {
+        controller.signal.throwIfAborted();
         let currentFile = files[i];
         let currentBlob: Blob = currentFile;
         let currentName = currentFile.name;
@@ -125,36 +150,50 @@ export const BatchPipelineStudio: React.FC = () => {
         setStatusMsg(`Processing ${i + 1}/${files.length}: ${currentName}...`);
         setProgress(basePct + 5);
 
+        const isPdf = currentName.toLowerCase().endsWith('.pdf') || currentFile.type === 'application/pdf';
+        const isImg = currentFile.type.startsWith('image/');
+
         // Step 1: Compress
         const compressStep = steps.find((s) => s.id === 'compress');
         if (compressStep?.enabled) {
-          if (currentName.toLowerCase().endsWith('.pdf') || currentFile.type === 'application/pdf') {
-            const comp = await PDFEngine.compressPDF(currentFile, { mode: 'smart' });
+          if (isPdf) {
+            const comp = await PDFEngine.compressPDF(
+              currentFile,
+              compressTargetKb > 0
+                ? { mode: 'target', targetSizeBytes: compressTargetKb * 1024, signal: controller.signal }
+                : { mode: 'smart', signal: controller.signal }
+            );
             currentBlob = comp.blob;
             currentFile = new File([currentBlob], currentName, { type: 'application/pdf' });
-          } else if (currentFile.type.startsWith('image/')) {
-            const comp = await ImageEngine.compressImage(currentFile, { quality: 0.8 });
+          } else if (isImg) {
+            const comp = await ImageEngine.compressImage(
+              currentFile,
+              compressTargetKb > 0
+                ? { mode: 'target', targetSizeBytes: compressTargetKb * 1024, signal: controller.signal }
+                : { mode: 'quality', quality: 0.8, signal: controller.signal }
+            );
             currentBlob = comp.blob;
-            currentFile = new File([currentBlob], currentName, { type: currentFile.type });
+            const ext = ImageEngine.mimeToExtension(comp.mimeType);
+            currentName = `${currentName.replace(/\.[^/.]+$/, '')}.${ext}`;
+            currentFile = new File([currentBlob], currentName, { type: comp.mimeType });
           }
         }
 
         // Step 2: Watermark (PDFs)
         const watermarkStep = steps.find((s) => s.id === 'watermark');
-        if (watermarkStep?.enabled && (currentName.toLowerCase().endsWith('.pdf') || currentFile.type === 'application/pdf')) {
+        if (watermarkStep?.enabled && isPdf) {
           const wmBlob = await PDFEngine.watermarkPDF(currentFile, watermarkText || 'CONFIDENTIAL');
           currentBlob = wmBlob;
           currentFile = new File([currentBlob], currentName, { type: 'application/pdf' });
         }
 
-        // Step 3: Encrypt (PDFs)
-        const encryptStep = steps.find((s) => s.id === 'encrypt');
-        if (encryptStep?.enabled && encryptPassword && (currentName.toLowerCase().endsWith('.pdf') || currentFile.type === 'application/pdf')) {
-          const encBlob = await PDFEngine.lockFileWithPassword(currentFile, encryptPassword);
+        // Step 3: Encrypt (Standard password-protected PDF so output remains a genuine .pdf!)
+        if (encryptStep?.enabled && encryptPassword && isPdf) {
+          const encBlob = await PDFEngine.lockPDFStandard(currentFile, encryptPassword);
           currentBlob = encBlob;
         }
 
-        const outName = `pipeline-processed-${currentName}`;
+        const outName = `pipeline-${currentName}`;
         processedFiles.push({
           name: outName,
           blob: currentBlob,
@@ -166,7 +205,7 @@ export const BatchPipelineStudio: React.FC = () => {
       setStatusMsg('Compiling outputs into structured ZIP archive...');
       setProgress(90);
 
-      const zipBlob = await ArchiveEngine.createZipFromBlobs(processedFiles);
+      const zipBlob = await ArchiveEngine.createZipFromBlobs(processedFiles, 6);
       const zipUrl = registerUrl(URL.createObjectURL(zipBlob));
 
       setOutputZip({
@@ -179,16 +218,19 @@ export const BatchPipelineStudio: React.FC = () => {
       setProgress(100);
       setStatusMsg('Pipeline complete! Your batch ZIP archive is ready.');
     } catch (err: unknown) {
+      if ((err instanceof DOMException && err.name === 'AbortError') || controller.signal.aborted) {
+        return;
+      }
       const e = err as Error;
-      alert(`Pipeline error: ${e.message}`);
+      setErrorMsg(e.message || 'Pipeline execution failed.');
     } finally {
       setIsProcessing(false);
+      abortRef.current = null;
     }
   };
 
   return (
     <div className="max-w-4xl mx-auto space-y-6">
-      {/* Title */}
       <div className="text-center space-y-2">
         <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-indigo-500/10 border border-indigo-500/20 text-indigo-400 text-xs font-semibold">
           <Layers className="w-3.5 h-3.5" />
@@ -196,9 +238,22 @@ export const BatchPipelineStudio: React.FC = () => {
         </div>
         <h2 className="text-2xl sm:text-3xl font-black text-white">Batch Processing &amp; Custom Pipelines</h2>
         <p className="text-xs sm:text-sm text-slate-400 max-w-lg mx-auto">
-          Drop multiple files or folders, configure sequential processing stages, and download the entire batch as a single ZIP.
+          Drop multiple files, configure sequential processing stages, and download the entire batch as a single ZIP.
         </p>
       </div>
+
+      {errorMsg && (
+        <div className="p-4 rounded-2xl bg-rose-500/10 border border-rose-500/30 text-rose-300 text-xs flex items-start gap-3">
+          <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-rose-400" />
+          <div className="flex-1">
+            <div className="font-bold text-rose-200">Pipeline Error</div>
+            <div className="mt-0.5">{errorMsg}</div>
+          </div>
+          <button type="button" onClick={() => setErrorMsg(null)} className="text-rose-300 hover:text-white">
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+      )}
 
       {/* Pipeline Visual Flow Sequence */}
       <div className="p-5 rounded-3xl bg-slate-900/80 border border-white/10 space-y-4 shadow-xl">
@@ -211,7 +266,7 @@ export const BatchPipelineStudio: React.FC = () => {
         </div>
 
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-          {steps.map((step, idx) => (
+          {steps.map((step) => (
             <div
               key={step.id}
               onClick={() => toggleStep(step.id)}
@@ -237,7 +292,23 @@ export const BatchPipelineStudio: React.FC = () => {
         </div>
 
         {/* Step Customization Controls */}
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2 border-t border-white/5">
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-2 border-t border-white/5">
+          <div>
+            <label className="block text-[11px] font-semibold text-slate-300 mb-1">
+              Target Size Limit (KB, 0 = Auto):
+            </label>
+            <input
+              type="number"
+              min="0"
+              max="50000"
+              step="50"
+              value={compressTargetKb}
+              onChange={(e) => setCompressTargetKb(Math.max(0, parseInt(e.target.value, 10) || 0))}
+              className="w-full bg-slate-950 px-3 py-2 rounded-xl border border-white/15 text-xs text-white placeholder-slate-500 focus:outline-none focus:border-blue-400 font-mono"
+              placeholder="0 = Smart Auto"
+            />
+          </div>
+
           <div>
             <label className="block text-[11px] font-semibold text-slate-300 mb-1">Watermark Text:</label>
             <input
@@ -250,7 +321,7 @@ export const BatchPipelineStudio: React.FC = () => {
           </div>
 
           <div>
-            <label className="block text-[11px] font-semibold text-slate-300 mb-1">Encryption Password (Optional):</label>
+            <label className="block text-[11px] font-semibold text-slate-300 mb-1">PDF Password (Optional):</label>
             <input
               type="password"
               value={encryptPassword}
@@ -261,7 +332,7 @@ export const BatchPipelineStudio: React.FC = () => {
                 }
               }}
               className="w-full bg-slate-950 px-3 py-2 rounded-xl border border-white/15 text-xs text-white placeholder-slate-500 focus:outline-none focus:border-blue-400"
-              placeholder="Protect resulting PDFs with password..."
+              placeholder="Protect PDFs with password..."
             />
           </div>
         </div>
@@ -276,7 +347,10 @@ export const BatchPipelineStudio: React.FC = () => {
           ref={fileInputRef}
           type="file"
           multiple
-          onChange={(e) => handleFiles(e.target.files)}
+          onChange={(e) => {
+            handleFiles(e.target.files);
+            e.target.value = '';
+          }}
           className="hidden"
         />
 
@@ -285,7 +359,7 @@ export const BatchPipelineStudio: React.FC = () => {
         </div>
 
         <div>
-          <h3 className="text-sm font-bold text-white">Drop batch files or folders here</h3>
+          <h3 className="text-sm font-bold text-white">Drop batch files here</h3>
           <p className="text-[11px] text-slate-400 mt-0.5">Supports mixed batch of PDFs, Images, and Documents (up to 50 files)</p>
         </div>
       </div>
@@ -298,6 +372,7 @@ export const BatchPipelineStudio: React.FC = () => {
               Queued for Pipeline ({files.length} file{files.length > 1 ? 's' : ''})
             </span>
             <button
+              type="button"
               onClick={() => setFiles([])}
               className="text-rose-400 hover:text-rose-300 text-[11px] font-medium transition cursor-pointer"
             >
@@ -317,6 +392,7 @@ export const BatchPipelineStudio: React.FC = () => {
                   <span className="text-[10px] text-slate-500 shrink-0">({(f.size / 1024).toFixed(1)} KB)</span>
                 </div>
                 <button
+                  type="button"
                   onClick={() => removeFile(idx)}
                   className="p-1 rounded text-slate-500 hover:text-rose-400 transition"
                   title="Remove from batch"
@@ -327,7 +403,6 @@ export const BatchPipelineStudio: React.FC = () => {
             ))}
           </div>
 
-          {/* Execution Button */}
           <div className="pt-2">
             <button
               type="button"
@@ -336,7 +411,7 @@ export const BatchPipelineStudio: React.FC = () => {
               className="btn-3d w-full py-3.5 rounded-2xl bg-gradient-to-r from-indigo-600 via-blue-600 to-cyan-500 hover:from-indigo-500 hover:via-blue-500 hover:to-cyan-400 text-white font-bold text-sm shadow-xl shadow-indigo-500/25 flex items-center justify-center gap-2 transition cursor-pointer disabled:opacity-50"
             >
               <Play className="w-4 h-4 text-white fill-white" />
-              <span>Execute Pipeline across {files.length} Files</span>
+              <span>Execute Pipeline across {files.length} File{files.length > 1 ? 's' : ''}</span>
             </button>
           </div>
         </div>
@@ -358,6 +433,13 @@ export const BatchPipelineStudio: React.FC = () => {
               />
             </div>
           </div>
+          <button
+            type="button"
+            onClick={handleCancel}
+            className="px-4 py-1.5 rounded-xl bg-white/5 hover:bg-rose-500/15 border border-white/10 text-xs text-slate-300 hover:text-rose-300 transition cursor-pointer"
+          >
+            Cancel Pipeline
+          </button>
         </div>
       )}
 
@@ -386,6 +468,7 @@ export const BatchPipelineStudio: React.FC = () => {
             </a>
 
             <button
+              type="button"
               onClick={() => {
                 revokeAllUrls();
                 setOutputZip(null);

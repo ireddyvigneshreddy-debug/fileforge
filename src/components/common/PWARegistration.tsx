@@ -121,9 +121,9 @@ export const PWAProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
     // Show floating banner if not standalone and not dismissed this session
     const dismissed = sessionStorage.getItem('ff_install_dismissed');
+    let bannerTimer: ReturnType<typeof setTimeout> | null = null;
     if (!isStandalone && !dismissed) {
-      const timer = setTimeout(() => setShowBanner(true), 1500);
-      return () => clearTimeout(timer);
+      bannerTimer = setTimeout(() => setShowBanner(true), 1500);
     }
 
     // Listen for network connectivity changes
@@ -151,6 +151,7 @@ export const PWAProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     window.addEventListener('appinstalled', handleAppInstalled);
 
     return () => {
+      if (bannerTimer) clearTimeout(bannerTimer);
       window.removeEventListener('online', handleOnline);
       window.removeEventListener('offline', handleOffline);
       window.removeEventListener('beforeinstallprompt', handleBeforeInstall);

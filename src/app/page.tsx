@@ -38,18 +38,50 @@ export default function HomePage() {
   const [favorites, setFavorites] = useState<string[]>([]);
   const searchInputRef = useRef<HTMLInputElement>(null);
 
-  // Load pinned favorites from localStorage on mount
+  // Load pinned favorites from localStorage on mount & sync URL hash category filters
   useEffect(() => {
-    if (typeof window !== 'undefined') {
-      try {
-        const saved = localStorage.getItem('fileforge_favorites');
-        if (saved) {
-          setFavorites(JSON.parse(saved));
-        }
-      } catch (e) {
-        console.warn('Failed to parse favorites:', e);
+    if (typeof window === 'undefined') return;
+    try {
+      const saved = localStorage.getItem('fileforge_favorites');
+      if (saved) {
+        setFavorites(JSON.parse(saved));
       }
+    } catch (e) {
+      console.warn('Failed to parse favorites:', e);
     }
+
+    const applyCategoryFromHash = (rawHash?: string) => {
+      const hash = (rawHash ?? window.location.hash).replace(/^#/, '').toLowerCase();
+      const validCategories: ToolCategory[] = ['ai', 'pdf', 'image', 'document', 'utility'];
+      if (hash === 'all') {
+        setSelectedCategory('all');
+        setSearchQuery('');
+      } else if (validCategories.includes(hash as ToolCategory)) {
+        setSelectedCategory(hash as ToolCategory);
+        setSearchQuery('');
+        setTimeout(() => {
+          document.getElementById('catalog')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        }, 60);
+      } else if (hash === 'catalog') {
+        setTimeout(() => {
+          document.getElementById('catalog')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        }, 60);
+      }
+    };
+
+    applyCategoryFromHash();
+    const onHashChange = () => applyCategoryFromHash();
+    const onCategoryEvent = (e: Event) => {
+      const detail = (e as CustomEvent<string>).detail;
+      if (detail) applyCategoryFromHash(detail);
+    };
+
+    window.addEventListener('hashchange', onHashChange);
+    window.addEventListener('fileforge:category', onCategoryEvent);
+    return () => {
+      window.removeEventListener('hashchange', onHashChange);
+      window.removeEventListener('fileforge:category', onCategoryEvent);
+    };
   }, []);
 
   const toggleFavorite = (slug: string, e: React.MouseEvent) => {
@@ -180,7 +212,7 @@ export default function HomePage() {
                   setSearchQuery(e.target.value);
                   setIsSearchFocused(true);
                 }}
-                placeholder="Search 51 tools (e.g. compress pdf, camera, word, qr)..."
+                placeholder={`Search ${TOOLS.length} tools (e.g. compress pdf, camera, word, qr)...`}
                 className="w-full bg-transparent text-sm text-slate-100 placeholder-slate-500 focus:outline-none"
               />
 
@@ -342,7 +374,7 @@ export default function HomePage() {
                   onClick={() => setSearchQuery('')}
                   className="px-5 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-bold transition shadow-lg shadow-blue-500/20 cursor-pointer"
                 >
-                  Show All 46 Tools
+                  Show All {TOOLS.length} Tools
                 </button>
               </div>
             )}

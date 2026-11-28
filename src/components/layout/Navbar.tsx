@@ -17,7 +17,7 @@ import {
   Bug,
   Mail,
 } from 'lucide-react';
-import { CATEGORIES } from '@/lib/tools-registry';
+import { CATEGORIES, TOOLS } from '@/lib/tools-registry';
 import { PWAInstallButton } from '@/components/common/PWARegistration';
 import { QuickFindModal } from '@/components/common/QuickFindModal';
 import { FeedbackModal } from '@/components/common/FeedbackModal';
@@ -98,6 +98,7 @@ export const Navbar: React.FC<NavbarProps> = ({ onSearchClick }) => {
           <nav className="hidden md:flex items-center gap-1 lg:gap-2">
             <Link
               href="/#ai"
+              onClick={() => window.dispatchEvent(new CustomEvent('fileforge:category', { detail: 'ai' }))}
               className="px-2.5 py-1.5 rounded-lg text-xs lg:text-sm text-cyan-300 hover:text-white hover:bg-white/5 transition flex items-center gap-1.5 font-semibold"
             >
               <Sparkles className="w-4 h-4 text-cyan-400" />
@@ -105,6 +106,7 @@ export const Navbar: React.FC<NavbarProps> = ({ onSearchClick }) => {
             </Link>
             <Link
               href="/#pdf"
+              onClick={() => window.dispatchEvent(new CustomEvent('fileforge:category', { detail: 'pdf' }))}
               className="px-2.5 py-1.5 rounded-lg text-xs lg:text-sm text-slate-300 hover:text-white hover:bg-white/5 transition flex items-center gap-1.5"
             >
               <FileText className="w-4 h-4 text-rose-400" />
@@ -112,6 +114,7 @@ export const Navbar: React.FC<NavbarProps> = ({ onSearchClick }) => {
             </Link>
             <Link
               href="/#image"
+              onClick={() => window.dispatchEvent(new CustomEvent('fileforge:category', { detail: 'image' }))}
               className="px-2.5 py-1.5 rounded-lg text-xs lg:text-sm text-slate-300 hover:text-white hover:bg-white/5 transition flex items-center gap-1.5"
             >
               <ImageIcon className="w-4 h-4 text-emerald-400" />
@@ -119,6 +122,7 @@ export const Navbar: React.FC<NavbarProps> = ({ onSearchClick }) => {
             </Link>
             <Link
               href="/#document"
+              onClick={() => window.dispatchEvent(new CustomEvent('fileforge:category', { detail: 'document' }))}
               className="px-2.5 py-1.5 rounded-lg text-xs lg:text-sm text-slate-300 hover:text-white hover:bg-white/5 transition flex items-center gap-1.5"
             >
               <FileSpreadsheet className="w-4 h-4 text-amber-400" />
@@ -126,6 +130,7 @@ export const Navbar: React.FC<NavbarProps> = ({ onSearchClick }) => {
             </Link>
             <Link
               href="/#utility"
+              onClick={() => window.dispatchEvent(new CustomEvent('fileforge:category', { detail: 'utility' }))}
               className="px-2.5 py-1.5 rounded-lg text-xs lg:text-sm text-slate-300 hover:text-white hover:bg-white/5 transition flex items-center gap-1.5"
             >
               <Layers className="w-4 h-4 text-purple-400" />
@@ -151,7 +156,7 @@ export const Navbar: React.FC<NavbarProps> = ({ onSearchClick }) => {
               aria-label="Search all tools"
             >
               <Search className="w-4 h-4 text-cyan-400" />
-              <span className="hidden sm:inline text-xs text-slate-300 font-medium">Search 51 tools...</span>
+              <span className="hidden sm:inline text-xs text-slate-300 font-medium">Search {TOOLS.length} tools...</span>
               <kbd className="hidden lg:inline text-[10px] bg-slate-800 text-slate-400 px-1.5 py-0.5 rounded border border-slate-700">
                 /
               </kbd>
@@ -201,7 +206,7 @@ export const Navbar: React.FC<NavbarProps> = ({ onSearchClick }) => {
               className="w-full flex items-center gap-3 px-3.5 py-2.5 rounded-xl bg-blue-600/15 border border-cyan-500/30 text-cyan-300 font-semibold text-sm hover:bg-blue-600/25 transition cursor-pointer"
             >
               <Search className="w-4 h-4 text-cyan-400" />
-              <span>Search all 51 tools...</span>
+              <span>Search all {TOOLS.length} tools...</span>
               <span className="ml-auto text-[10px] text-emerald-400 font-normal bg-emerald-500/10 px-2 py-0.5 rounded">
                 Offline Ready
               </span>
@@ -225,7 +230,10 @@ export const Navbar: React.FC<NavbarProps> = ({ onSearchClick }) => {
                 <Link
                   key={cat.id}
                   href={`/#${cat.id}`}
-                  onClick={() => setMobileMenuOpen(false)}
+                  onClick={() => {
+                    setMobileMenuOpen(false);
+                    window.dispatchEvent(new CustomEvent('fileforge:category', { detail: cat.id }));
+                  }}
                   className="block px-3 py-2 rounded-lg text-sm text-slate-200 hover:bg-white/5"
                 >
                   {cat.label}

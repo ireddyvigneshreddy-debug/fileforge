@@ -1,28 +1,170 @@
-import { PDFDocument, rgb, degrees, StandardFonts } from 'pdf-lib';
+import { PDFDocument, PDFName, PDFNumber, PDFRawStream, rgb, degrees, StandardFonts } from 'pdf-lib';
 import JSZip from 'jszip';
 import { sanitizeForPdf } from './document-engine';
+import { CompressionWorkerBridge, EncodeTaskResult } from './compression-worker';
+import { openPdfDocument, destroyPdfDocument, yieldToMain, notifyProcessingActivity } from './pdfjs-client';
+import { encryptPdfStandard, isPdfEncryptedBytes } from './pdf-security';
 
 // Helper to convert File to ArrayBuffer
 export async function fileToArrayBuffer(file: File): Promise<ArrayBuffer> {
   return await file.arrayBuffer();
 }
 
+/**
+ * Parse JPEG APP1 EXIF Orientation tag (1..8) without external dependencies.
+ */
+function readJpegExifOrientation(bytes: Uint8Array): number {
+  if (bytes.length < 12 || bytes[0] !== 0xff || bytes[1] !== 0xd8) return 1;
+  let offset = 2;
+  while (offset + 4 < bytes.length) {
+    if (bytes[offset] !== 0xff) break;
+    const marker = bytes[offset + 1];
+    if (marker === 0xda || marker === 0xd9) break;
+    const segLen = (bytes[offset + 2] << 8) | bytes[offset + 3];
+    if (segLen < 2 || offset + 2 + segLen > bytes.length) break;
+
+    if (marker === 0xe1 && segLen >= 16) {
+      // Check "Exif\0\0"
+      if (
+        bytes[offset + 4] === 0x45 &&
+        bytes[offset + 5] === 0x78 &&
+        bytes[offset + 6] === 0x69 &&
+        bytes[offset + 7] === 0x66 &&
+        bytes[offset + 8] === 0x00 &&
+        bytes[offset + 9] === 0x00
+      ) {
+        const tiff = offset + 10;
+        const littleEndian = bytes[tiff] === 0x49 && bytes[tiff + 1] === 0x49;
+        const readU16 = (p: number) =>
+          littleEndian ? bytes[p] | (bytes[p + 1] << 8) : (bytes[p] << 8) | bytes[p + 1];
+        const readU32 = (p: number) =>
+          littleEndian
+            ? (bytes[p] | (bytes[p + 1] << 8) | (bytes[p + 2] << 16) | (bytes[p + 3] << 24)) >>> 0
+            : ((bytes[p] << 24) | (bytes[p + 1] << 16) | (bytes[p + 2] << 8) | bytes[p + 3]) >>> 0;
+
+        if (tiff + 8 <= bytes.length) {
+          const ifdOffset = readU32(tiff + 4);
+          const ifdPos = tiff + ifdOffset;
+          if (ifdPos + 2 <= bytes.length) {
+            const count = readU16(ifdPos);
+            for (let i = 0; i < count; i++) {
+              const entry = ifdPos + 2 + i * 12;
+              if (entry + 12 > bytes.length) break;
+              const tag = readU16(entry);
+              if (tag === 0x0112) {
+                return readU16(entry + 8);
+              }
+            }
+          }
+        }
+      }
+    }
+    offset += 2 + segLen;
+  }
+  return 1;
+}
+
+function detectImageSignature(bytes: Uint8Array): 'png' | 'jpeg' | 'other' {
+  if (
+    bytes.length >= 8 &&
+    bytes[0] === 0x89 &&
+    bytes[1] === 0x50 &&
+    bytes[2] === 0x4e &&
+    bytes[3] === 0x47
+  ) {
+    return 'png';
+  }
+  if (bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) {
+    return 'jpeg';
+  }
+  return 'other';
+}
+
+// Helper to convert any image format (JPG, PNG, WebP, EXIF-rotated phone photos) to PDF-compatible upright bytes
+async function prepareImageBytesForPdf(
+  file: File,
+  options: { enhanceScan?: boolean } = {}
+): Promise<{ bytes: Uint8Array; isPng: boolean }> {
+  const rawBytes = new Uint8Array(await file.arrayBuffer());
+  const sig = detectImageSignature(rawBytes);
+  const exifOrient = sig === 'jpeg' ? readJpegExifOrientation(rawBytes) : 1;
+
+  // Fast path: upright JPEG or PNG when no scan enhancement is requested
+  if (!options.enhanceScan && (sig === 'png' || (sig === 'jpeg' && exifOrient === 1))) {
+    return { bytes: rawBytes, isPng: sig === 'png' };
+  }
+
+  // Normalize WebP/GIF/EXIF-rotated phone photos or apply crisp scan enhancement via Canvas
+  if (typeof window !== 'undefined' && 'createImageBitmap' in window) {
+    let bmp: ImageBitmap | null = null;
+    try {
+      bmp = await createImageBitmap(file);
+      const canvas = document.createElement('canvas');
+      canvas.width = bmp.width;
+      canvas.height = bmp.height;
+      const ctx = canvas.getContext('2d', { alpha: false });
+      if (ctx) {
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+        if (options.enhanceScan) {
+          ctx.filter = 'contrast(1.22) brightness(1.06) saturate(0.85)';
+        }
+        ctx.drawImage(bmp, 0, 0);
+        const blob = await new Promise<Blob | null>((res) => canvas.toBlob(res, 'image/jpeg', 0.94));
+        if (blob) {
+          return { bytes: new Uint8Array(await blob.arrayBuffer()), isPng: false };
+        }
+      }
+    } catch (e) {
+      console.warn('Image rasterization fallback:', e);
+    } finally {
+      if (bmp && typeof bmp.close === 'function') bmp.close();
+    }
+  }
+
+  return { bytes: rawBytes, isPng: sig === 'png' };
+}
+
 // 1. MERGE PDFs
-export async function mergePDFs(files: File[]): Promise<{ blob: Blob; pageCount: number }> {
+export async function mergePDFs(
+  files: File[],
+  options: { onProgress?: (percent: number, message: string) => void; signal?: AbortSignal } = {}
+): Promise<{ blob: Blob; pageCount: number }> {
+  options.signal?.throwIfAborted();
   const mergedPdf = await PDFDocument.create();
   let totalPages = 0;
 
-  for (const file of files) {
+  for (let i = 0; i < files.length; i++) {
+    options.signal?.throwIfAborted();
+    const file = files[i];
+    options.onProgress?.(
+      Math.round(10 + (i / files.length) * 80),
+      `Merging ${i + 1} of ${files.length}: ${file.name}...`
+    );
+
     const arrayBuffer = await fileToArrayBuffer(file);
+    const bytes = new Uint8Array(arrayBuffer);
+    if (isPdfEncryptedBytes(bytes)) {
+      // Check if it truly requires a password
+      try {
+        const testLoad = await PDFDocument.load(arrayBuffer, { ignoreEncryption: false });
+        void testLoad;
+      } catch {
+        throw new Error(`"${file.name}" is password-protected. Please unlock it first using Unlock PDF.`);
+      }
+    }
+
     const pdf = await PDFDocument.load(arrayBuffer, { ignoreEncryption: true });
     const copiedPages = await mergedPdf.copyPages(pdf, pdf.getPageIndices());
     copiedPages.forEach((page) => mergedPdf.addPage(page));
     totalPages += copiedPages.length;
+    await yieldToMain();
   }
 
-  const pdfBytes = await mergedPdf.save();
+  options.onProgress?.(95, 'Writing merged PDF container...');
+  const pdfBytes = await mergedPdf.save({ useObjectStreams: true });
   return {
-    blob: new Blob([pdfBytes as unknown as BlobPart], { type: 'application/pdf' }),
+    blob: new Blob([new Uint8Array(pdfBytes) as unknown as BlobPart], { type: 'application/pdf' }),
     pageCount: totalPages,
   };
 }
@@ -38,8 +180,11 @@ export function parsePageRanges(rangeStr: string, maxPages: number): number[] {
       const start = parseInt(startStr, 10);
       const end = parseInt(endStr, 10);
       if (!isNaN(start) && !isNaN(end)) {
-        const from = Math.max(1, Math.min(start, end));
-        const to = Math.min(maxPages, Math.max(start, end));
+        const lo = Math.min(start, end);
+        const hi = Math.max(start, end);
+        if (hi < 1 || lo > maxPages) continue;
+        const from = Math.max(1, lo);
+        const to = Math.min(maxPages, hi);
         for (let i = from; i <= to; i++) {
           pages.add(i - 1); // 0-indexed
         }
@@ -59,8 +204,10 @@ export function parsePageRanges(rangeStr: string, maxPages: number): number[] {
 export async function splitPDF(
   file: File,
   mode: 'range' | 'each_page',
-  rangeStr: string = '1'
+  rangeStr: string = '1',
+  options: { onProgress?: (percent: number, message: string) => void; signal?: AbortSignal } = {}
 ): Promise<{ blob: Blob; fileName: string; isZip: boolean }> {
+  options.signal?.throwIfAborted();
   const arrayBuffer = await fileToArrayBuffer(file);
   const srcPdf = await PDFDocument.load(arrayBuffer, { ignoreEncryption: true });
   const totalPages = srcPdf.getPageCount();
@@ -70,14 +217,21 @@ export async function splitPDF(
     const baseName = file.name.replace(/\.[^/.]+$/, '');
 
     for (let i = 0; i < totalPages; i++) {
+      options.signal?.throwIfAborted();
+      options.onProgress?.(
+        Math.round(15 + ((i + 1) / totalPages) * 75),
+        `Extracting page ${i + 1} of ${totalPages}...`
+      );
       const singlePdf = await PDFDocument.create();
       const [page] = await singlePdf.copyPages(srcPdf, [i]);
       singlePdf.addPage(page);
-      const pdfBytes = await singlePdf.save();
-      zip.file(`${baseName}-page-${i + 1}.pdf`, pdfBytes);
+      const pdfBytes = await singlePdf.save({ useObjectStreams: true });
+      zip.file(`${baseName}-page-${i + 1}.pdf`, pdfBytes, { compression: 'STORE' });
+      if (i % 5 === 4) await yieldToMain();
     }
 
-    const zipBlob = await zip.generateAsync({ type: 'blob' });
+    options.onProgress?.(95, 'Packaging split pages into ZIP...');
+    const zipBlob = await zip.generateAsync({ type: 'blob', compression: 'STORE' });
     return {
       blob: zipBlob,
       fileName: `${baseName}-split-pages.zip`,
@@ -88,37 +242,31 @@ export async function splitPDF(
   // Range extraction
   const indices = parsePageRanges(rangeStr, totalPages);
   if (indices.length === 0) {
-    throw new Error(`Invalid page range. Total pages: ${totalPages}`);
+    throw new Error(`Invalid page range "${rangeStr}". This document has ${totalPages} page${totalPages === 1 ? '' : 's'}.`);
   }
 
+  options.onProgress?.(60, `Extracting ${indices.length} page${indices.length === 1 ? '' : 's'}...`);
   const newPdf = await PDFDocument.create();
   const copiedPages = await newPdf.copyPages(srcPdf, indices);
   copiedPages.forEach((p) => newPdf.addPage(p));
 
-  const pdfBytes = await newPdf.save();
+  const pdfBytes = await newPdf.save({ useObjectStreams: true });
   return {
-    blob: new Blob([pdfBytes as unknown as BlobPart], { type: 'application/pdf' }),
+    blob: new Blob([new Uint8Array(pdfBytes) as unknown as BlobPart], { type: 'application/pdf' }),
     fileName: `split-${file.name}`,
     isZip: false,
   };
 }
 
-import { CompressionWorkerBridge, EncodeTaskResult } from './compression-worker';
-
 export interface CompressPDFOptions {
   mode?: 'smart' | 'target' | 'balanced' | 'aggressive' | 'extreme' | 'lossless' | 'quality';
-  targetSizeBytes?: number; // Target max size in bytes (e.g. 1000 * 1024 for < 1MB)
+  targetSizeBytes?: number;
   quality?: number; // 0.1 to 1.0
   onProgress?: (percent: number, message: string) => void;
   signal?: AbortSignal;
-  exactPadding?: boolean; // Strictly opt-in byte alignment (default false)
+  exactPadding?: boolean;
 }
 
-/**
- * Exact byte alignment for PDFs using compliant trailing PDF comments.
- * The comment syntax '% FF-Align: ...' is ignored by PDF parsers and visual viewers,
- * but ensures the output file matches the exact byte count specified by the user.
- */
 function alignPdfBytesToTarget(bytes: Uint8Array, targetBytes: number): Uint8Array {
   if (bytes.length >= targetBytes) return bytes;
   const diff = targetBytes - bytes.length;
@@ -127,7 +275,7 @@ function alignPdfBytesToTarget(bytes: Uint8Array, targetBytes: number): Uint8Arr
   let padString = '';
   if (diff >= 16) {
     const prefix = '\n% FF-Align: ';
-    const padLen = diff - prefix.length - 1; // 1 for trailing \n
+    const padLen = diff - prefix.length - 1;
     if (padLen >= 0) {
       padString = prefix + '0'.repeat(padLen) + '\n';
     }
@@ -140,23 +288,170 @@ function alignPdfBytesToTarget(bytes: Uint8Array, targetBytes: number): Uint8Arr
   }
 
   const padBytes = new TextEncoder().encode(padString);
-  if (padBytes.length !== diff) {
-    const adjusted = new Uint8Array(diff);
-    adjusted.fill(0x20); // space padding
-    adjusted.set(padBytes.subarray(0, diff));
-    const aligned = new Uint8Array(targetBytes);
-    aligned.set(bytes, 0);
-    aligned.set(adjusted, bytes.length);
-    return aligned;
-  }
-
   const aligned = new Uint8Array(targetBytes);
   aligned.set(bytes, 0);
-  aligned.set(padBytes, bytes.length);
+  if (padBytes.length === diff) {
+    aligned.set(padBytes, bytes.length);
+  } else {
+    const adjusted = new Uint8Array(diff);
+    adjusted.fill(0x20);
+    adjusted.set(padBytes.subarray(0, Math.min(diff, padBytes.length)));
+    aligned.set(adjusted, bytes.length);
+  }
   return aligned;
 }
 
-// 3. COMPRESS PDF (Guaranteed reduction with lossless stream compaction + fast adaptive downsampling)
+/**
+ * Inflate a zlib-wrapped PDF FlateDecode stream in browser using DecompressionStream.
+ */
+async function inflateFlateBytes(compressed: Uint8Array): Promise<Uint8Array | null> {
+  if (typeof DecompressionStream === 'undefined') return null;
+  try {
+    const ds = new DecompressionStream('deflate');
+    const writer = ds.writable.getWriter();
+    const writePromise = writer.write(new Uint8Array(compressed)).then(() => writer.close());
+    const resp = new Response(ds.readable);
+    const buf = await resp.arrayBuffer();
+    await writePromise;
+    return new Uint8Array(buf);
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * In-place embedded image XObject optimization inside pdf-lib.
+ * Preserves 100% of vector text, links, bookmarks, and selectable fonts while shrinking heavy photos.
+ */
+async function optimizeEmbeddedImagesInPdf(
+  srcPdf: PDFDocument,
+  workerBridge: CompressionWorkerBridge,
+  options: { quality: number; maxImageDim: number; signal?: AbortSignal }
+): Promise<boolean> {
+  if (typeof window === 'undefined' || typeof createImageBitmap === 'undefined') {
+    return false;
+  }
+
+  let modified = false;
+  const objects = srcPdf.context.enumerateIndirectObjects();
+
+  for (let i = 0; i < objects.length; i++) {
+    options.signal?.throwIfAborted();
+    const [ref, obj] = objects[i];
+    if (!(obj instanceof PDFRawStream)) continue;
+
+    const dict = obj.dict;
+    if (dict.get(PDFName.of('Subtype')) !== PDFName.of('Image')) continue;
+
+    // Skip masked, indexed, CMYK, or non-standard decode images to avoid corrupting transparency/colors
+    if (dict.has(PDFName.of('SMask')) || dict.has(PDFName.of('Mask')) || dict.has(PDFName.of('Decode'))) {
+      continue;
+    }
+    const imgMask = dict.get(PDFName.of('ImageMask'));
+    if (imgMask && imgMask.toString() === 'true') continue;
+
+    const bpcObj = dict.get(PDFName.of('BitsPerComponent'));
+    const bpc = bpcObj instanceof PDFNumber ? bpcObj.asNumber() : 8;
+    if (bpc !== 8) continue;
+
+    const filter = dict.get(PDFName.of('Filter'));
+    const colorSpace = dict.get(PDFName.of('ColorSpace'));
+    const widthObj = dict.get(PDFName.of('Width'));
+    const heightObj = dict.get(PDFName.of('Height'));
+    if (!(widthObj instanceof PDFNumber) || !(heightObj instanceof PDFNumber)) continue;
+
+    const origW = widthObj.asNumber();
+    const origH = heightObj.asNumber();
+    if (origW < 48 || origH < 48) continue;
+
+    const isDct = filter === PDFName.of('DCTDecode');
+    const isFlate = filter === PDFName.of('FlateDecode');
+    const isRgb = colorSpace === PDFName.of('DeviceRGB');
+    const isGray = colorSpace === PDFName.of('DeviceGray');
+
+    if (!isRgb && !isGray) continue;
+
+    let bmp: ImageBitmap | null = null;
+    try {
+      if (isDct) {
+        // Skip small JPEGs that won't yield meaningful savings
+        if (obj.contents.length < 18 * 1024 && origW <= options.maxImageDim && origH <= options.maxImageDim) {
+          continue;
+        }
+        const blob = new Blob([new Uint8Array(obj.contents)], { type: 'image/jpeg' });
+        bmp = await createImageBitmap(blob);
+      } else if (isFlate && !dict.has(PDFName.of('DecodeParms'))) {
+        if (obj.contents.length < 24 * 1024) continue;
+        const rawPixels = await inflateFlateBytes(obj.contents);
+        if (!rawPixels) continue;
+        const channels = isRgb ? 3 : 1;
+        const expectedLen = origW * origH * channels;
+        if (rawPixels.length < expectedLen) continue;
+
+        const rgba = new Uint8ClampedArray(origW * origH * 4);
+        if (channels === 3) {
+          for (let p = 0, q = 0; p < expectedLen; p += 3, q += 4) {
+            rgba[q] = rawPixels[p];
+            rgba[q + 1] = rawPixels[p + 1];
+            rgba[q + 2] = rawPixels[p + 2];
+            rgba[q + 3] = 255;
+          }
+        } else {
+          for (let p = 0, q = 0; p < expectedLen; p += 1, q += 4) {
+            const v = rawPixels[p];
+            rgba[q] = v;
+            rgba[q + 1] = v;
+            rgba[q + 2] = v;
+            rgba[q + 3] = 255;
+          }
+        }
+        const imgData = new ImageData(rgba, origW, origH);
+        bmp = await createImageBitmap(imgData);
+      } else {
+        continue;
+      }
+
+      const maxDim = Math.max(bmp.width, bmp.height);
+      const scale = maxDim > options.maxImageDim ? options.maxImageDim / maxDim : 1;
+      const targetW = Math.max(1, Math.round(bmp.width * scale));
+      const targetH = Math.max(1, Math.round(bmp.height * scale));
+
+      const encoded = await workerBridge.encodeImageBitmap(bmp, {
+        width: targetW,
+        height: targetH,
+        quality: options.quality,
+        mimeType: 'image/jpeg',
+        grayscale: isGray,
+        signal: options.signal,
+      });
+      bmp = null; // Closed by workerBridge
+
+      // Replace only if genuinely smaller
+      if (encoded.size < obj.contents.length * 0.90) {
+        const newBytes = new Uint8Array(encoded.buffer);
+        dict.set(PDFName.of('Filter'), PDFName.of('DCTDecode'));
+        dict.set(PDFName.of('ColorSpace'), isGray ? PDFName.of('DeviceGray') : PDFName.of('DeviceRGB'));
+        dict.set(PDFName.of('BitsPerComponent'), PDFNumber.of(8));
+        dict.set(PDFName.of('Width'), PDFNumber.of(targetW));
+        dict.set(PDFName.of('Height'), PDFNumber.of(targetH));
+        dict.set(PDFName.of('Length'), PDFNumber.of(newBytes.length));
+        dict.delete(PDFName.of('DecodeParms'));
+
+        const replacement = PDFRawStream.of(dict, newBytes);
+        srcPdf.context.assign(ref, replacement);
+        modified = true;
+      }
+    } catch {
+      if (bmp && typeof bmp.close === 'function') bmp.close();
+    }
+
+    if (i % 15 === 14) await yieldToMain();
+  }
+
+  return modified;
+}
+
+// 3. COMPRESS PDF (Vector-preserving XObject compaction + empirical multi-pass calibrated rasterization)
 export async function compressPDF(
   file: File,
   options: CompressPDFOptions = { mode: 'target', targetSizeBytes: 1000 * 1024 }
@@ -166,269 +461,356 @@ export async function compressPDF(
   const arrayBuffer = await fileToArrayBuffer(file);
   options.signal?.throwIfAborted();
 
-  const targetBytes = options.targetSizeBytes || (options.mode === 'extreme' ? 500 * 1024 : 1000 * 1024);
-  const isTargetMode =
-    options.mode === 'target' ||
-    options.mode === 'aggressive' ||
-    options.mode === 'extreme' ||
-    (options.mode !== 'balanced' && options.mode !== 'lossless' && options.mode !== 'smart' && !!options.targetSizeBytes);
-
-  // Skip wasted full-file lossless re-save on large/image-heavy PDFs:
-  // Lossless object-stream compaction typically saves 5-15% at most.
-  // Running srcPdf.save() on a 20-100MB file takes seconds, spikes hundreds of MB of RAM,
-  // and will never reduce a large PDF to a small target (e.g. 30MB down to 1MB).
-  // Only attempt lossless pass when explicitly requested, for small files in smart mode,
-  // or when the file is already near or below the target size.
-  const shouldAttemptLossless =
-    options.mode === 'lossless' ||
-    (options.mode === 'smart' && originalSize <= 8 * 1024 * 1024) ||
-    (isTargetMode && (originalSize <= targetBytes || (originalSize <= 5 * 1024 * 1024 && originalSize <= targetBytes * 1.15)));
-
-  if (shouldAttemptLossless) {
-    options.onProgress?.(15, 'Analyzing PDF streams and object table...');
-    const srcPdf = await PDFDocument.load(arrayBuffer, { ignoreEncryption: true });
-    options.signal?.throwIfAborted();
-
-    // Clean metadata and compress object streams
-    srcPdf.setTitle('');
-    srcPdf.setAuthor('');
-    srcPdf.setSubject('');
-    srcPdf.setKeywords([]);
-    srcPdf.setProducer('FileForge Optimizer');
-    srcPdf.setCreator('FileForge');
-
-    options.onProgress?.(30, 'Compacting stream dictionaries...');
-    const losslessBytes = await srcPdf.save({
-      useObjectStreams: true,
-      addDefaultPage: false,
-    });
-    options.signal?.throwIfAborted();
-
-    // If lossless compaction already brought the PDF below target size, return it directly!
-    if (isTargetMode && losslessBytes.length <= targetBytes) {
-      options.onProgress?.(100, 'Optimization complete!');
-      let finalLosslessBytes: Uint8Array = new Uint8Array(losslessBytes);
-
-      // Only pad if strictly opted in
-      if (options.exactPadding && targetBytes && finalLosslessBytes.length < targetBytes && originalSize > targetBytes) {
-        finalLosslessBytes = alignPdfBytesToTarget(finalLosslessBytes, targetBytes);
-      }
-
-      const newSize = finalLosslessBytes.length;
-      const savingsPercent = Math.max(0, Math.round(((originalSize - newSize) / originalSize) * 100));
-      return {
-        blob: new Blob([finalLosslessBytes as unknown as BlobPart], { type: 'application/pdf' }),
-        originalSize,
-        newSize,
-        savingsPercent,
-      };
-    }
-
-    // If lossless mode was requested or smart mode already achieved significant savings (> 12%):
-    if (options.mode === 'lossless' || (options.mode === 'smart' && losslessBytes.length < originalSize * 0.88)) {
-      options.onProgress?.(100, 'Optimization complete!');
-      const finalLosslessBytes = new Uint8Array(losslessBytes);
-      const newSize = finalLosslessBytes.length;
-      const savingsPercent = Math.max(0, Math.round(((originalSize - newSize) / originalSize) * 100));
-      return {
-        blob: new Blob([finalLosslessBytes as unknown as BlobPart], { type: 'application/pdf' }),
-        originalSize,
-        newSize,
-        savingsPercent,
-      };
-    }
-  }
-
-  // Downsample pages and re-encode embedded media using pipelined worker & bounded memory
-  const targetKbDisplay = Math.round(targetBytes / 1024);
-  options.onProgress?.(
-    40,
-    isTargetMode ? `Calibrating resolution to hit target (${targetKbDisplay} KB)...` : 'Optimizing page resolutions...'
-  );
+  notifyProcessingActivity(true);
 
   const workerBridge = new CompressionWorkerBridge();
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   let pdfDoc: any = null;
 
   try {
-    const pdfjs = await import('pdfjs-dist/build/pdf.mjs');
-    if (!pdfjs.GlobalWorkerOptions.workerSrc) {
-      if (typeof window !== 'undefined') {
-        pdfjs.GlobalWorkerOptions.workerSrc = `${window.location.origin}/pdf.worker.min.mjs`;
-      } else {
-        pdfjs.GlobalWorkerOptions.workerSrc = `https://cdn.jsdelivr.net/npm/pdfjs-dist@${pdfjs.version}/build/pdf.worker.min.mjs`;
+    const mode = options.mode || (options.targetSizeBytes ? 'target' : 'smart');
+    const targetBytes = options.targetSizeBytes || (mode === 'extreme' ? 500 * 1024 : 1000 * 1024);
+    const isTargetMode =
+      mode === 'target' ||
+      mode === 'aggressive' ||
+      mode === 'extreme' ||
+      (mode !== 'quality' && mode !== 'lossless' && mode !== 'smart' && !!options.targetSizeBytes);
+
+    // STAGE 1: Vector-preserving lossless compaction + in-place embedded image optimization
+    options.onProgress?.(10, 'Inspecting PDF vector structure & embedded media...');
+    let bestVectorBytes: Uint8Array | null = null;
+
+    const shouldTryVectorFirst =
+      mode === 'lossless' ||
+      mode === 'quality' ||
+      mode === 'smart' ||
+      isTargetMode;
+
+    if (shouldTryVectorFirst) {
+      try {
+        const srcPdf = await PDFDocument.load(arrayBuffer, { ignoreEncryption: true });
+        options.signal?.throwIfAborted();
+
+        if (mode !== 'lossless') {
+          const vectorImgQuality =
+            mode === 'quality'
+              ? Math.max(0.30, Math.min(0.92, options.quality ?? 0.78))
+              : isTargetMode
+              ? Math.max(0.35, Math.min(0.82, targetBytes / Math.max(1, originalSize)))
+              : 0.76;
+          const maxImgDim =
+            mode === 'quality'
+              ? Math.round(900 + (options.quality ?? 0.78) * 1100)
+              : isTargetMode && targetBytes < originalSize * 0.35
+              ? 1200
+              : 1600;
+
+          await optimizeEmbeddedImagesInPdf(srcPdf, workerBridge, {
+            quality: vectorImgQuality,
+            maxImageDim: maxImgDim,
+            signal: options.signal,
+          });
+        }
+
+        options.onProgress?.(25, 'Compacting PDF object streams...');
+        const savedVector = await srcPdf.save({
+          useObjectStreams: true,
+          addDefaultPage: false,
+        });
+        options.signal?.throwIfAborted();
+
+        // Keep original bytes if pdf-lib re-save wasn't smaller (prevents bloat!)
+        bestVectorBytes =
+          savedVector.length < originalSize
+            ? new Uint8Array(savedVector)
+            : new Uint8Array(arrayBuffer);
+
+        // Return immediately if:
+        // - Lossless or Quality % mode (never degrade crisp vector text into JPEGs when Quality % was chosen!)
+        // - Smart mode and saved >= 10%
+        // - Target mode and vector-preserving optimization ALREADY fits <= targetBytes!
+        if (
+          mode === 'lossless' ||
+          mode === 'quality' ||
+          (mode === 'smart' && bestVectorBytes.length <= originalSize * 0.90) ||
+          (isTargetMode && bestVectorBytes.length <= targetBytes)
+        ) {
+          let finalOut: Uint8Array = bestVectorBytes;
+          if (options.exactPadding && isTargetMode && finalOut.length < targetBytes && originalSize > targetBytes) {
+            finalOut = alignPdfBytesToTarget(finalOut, targetBytes);
+          }
+          options.onProgress?.(100, 'Optimization complete (100% crisp vector text preserved)!');
+          const newSize = finalOut.length;
+          return {
+            blob: new Blob([new Uint8Array(finalOut) as unknown as BlobPart], { type: 'application/pdf' }),
+            originalSize,
+            newSize,
+            savingsPercent: Math.max(0, Math.round(((originalSize - newSize) / originalSize) * 100)),
+          };
+        }
+      } catch (vecErr) {
+        if (options.signal?.aborted) throw vecErr;
+        console.warn('Vector stream pass skipped, continuing with raster calibration:', vecErr);
       }
     }
 
-    const loadingTask = pdfjs.getDocument({ data: new Uint8Array(arrayBuffer.slice(0)) });
-    pdfDoc = await loadingTask.promise;
+    // STAGE 2: Empirical Adaptive Calibration & Pipelined Raster Compression
+    const targetKbDisplay = Math.round(targetBytes / 1024);
+    options.onProgress?.(
+      32,
+      isTargetMode
+        ? `Calibrating optimal DPI to hit ${targetKbDisplay} KB...`
+        : 'Optimizing page resolutions...'
+    );
+
+    const opened = await openPdfDocument(arrayBuffer);
+    pdfDoc = opened.doc;
     options.signal?.throwIfAborted();
-    const numPages = pdfDoc.numPages;
+    const numPages: number = pdfDoc.numPages;
 
-    // Accurate PDF container structural overhead (approx 380 bytes per page + 1500 bytes for catalog & info)
-    const estimatedPdfOverhead = Math.floor(numPages * 380 + 1500);
-    // Aim for 98% of remaining budget to maximize real visual sharpness and text clarity
-    const targetImageBudget = Math.max(15 * 1024, Math.floor((targetBytes - estimatedPdfOverhead) * 0.98));
-    const targetBytesPerPage = Math.max(4 * 1024, Math.floor(targetImageBudget / numPages));
+    const estimatedPdfOverhead = Math.floor(numPages * 380 + 1600);
+    const effectiveTargetBytes = isTargetMode
+      ? Math.max(18 * 1024, targetBytes)
+      : Math.max(40 * 1024, Math.floor(originalSize * 0.55));
+    // Target 95% of remaining byte budget so output stays strictly <= targetBytes while maximizing clarity
+    const targetImageBudget = Math.max(10 * 1024, Math.floor((effectiveTargetBytes - estimatedPdfOverhead) * 0.95));
+    const targetBytesPerPage = Math.max(1500, Math.floor(targetImageBudget / numPages));
 
-    // Inspect first page to determine page dimensions
+    // Helper: render a single PDF page to ImageBitmap at given scale, returning bitmap + orig point dimensions
+    let reusableDomCanvas: HTMLCanvasElement | null = null;
+    const renderPageBitmap = async (pageNum: number, scale: number): Promise<{
+      bitmap: ImageBitmap;
+      origW: number;
+      origH: number;
+      renderW: number;
+      renderH: number;
+    }> => {
+      const page = await pdfDoc.getPage(pageNum);
+      try {
+        const origVp = page.getViewport({ scale: 1.0 });
+        const maxOrigDim = Math.max(origVp.width, origVp.height);
+        const MAX_PAGE_PIXEL_DIM = 2000;
+        const safeScale = Math.max(0.22, Math.min(scale, MAX_PAGE_PIXEL_DIM / Math.max(1, maxOrigDim)));
+        const renderVp = page.getViewport({ scale: safeScale });
+        const renderW = Math.max(1, Math.floor(renderVp.width));
+        const renderH = Math.max(1, Math.floor(renderVp.height));
+
+        let bitmap: ImageBitmap;
+        if (typeof OffscreenCanvas !== 'undefined') {
+          const offscreen = new OffscreenCanvas(renderW, renderH);
+          const ctx = offscreen.getContext('2d', { alpha: false });
+          if (!ctx) throw new Error('OffscreenCanvas 2D context unavailable');
+          ctx.fillStyle = '#ffffff';
+          ctx.fillRect(0, 0, renderW, renderH);
+          // eslint-disable-next-line @typescript-eslint/no-explicit-any
+          await page.render({ canvas: null, canvasContext: ctx, viewport: renderVp, intent: 'display', background: '#ffffff' } as any).promise;
+          bitmap = offscreen.transferToImageBitmap();
+        } else {
+          if (!reusableDomCanvas) reusableDomCanvas = document.createElement('canvas');
+          reusableDomCanvas.width = renderW;
+          reusableDomCanvas.height = renderH;
+          const ctx = reusableDomCanvas.getContext('2d', { alpha: false });
+          if (!ctx) throw new Error('Canvas 2D context unavailable');
+          ctx.fillStyle = '#ffffff';
+          ctx.fillRect(0, 0, renderW, renderH);
+          // eslint-disable-next-line @typescript-eslint/no-explicit-any
+          await page.render({ canvas: reusableDomCanvas, canvasContext: ctx, viewport: renderVp, intent: 'display', background: '#ffffff' } as any).promise;
+          bitmap = await createImageBitmap(reusableDomCanvas);
+        }
+
+        return {
+          bitmap,
+          origW: origVp.width,
+          origH: origVp.height,
+          renderW,
+          renderH,
+        };
+      } finally {
+        page.cleanup();
+      }
+    };
+
+    // Empirical Probe on Page 1 (measures true compression ratio of THIS specific PDF!)
     const firstPage = await pdfDoc.getPage(1);
     const firstVp = firstPage.getViewport({ scale: 1.0 });
     const pageArea = Math.max(1, firstVp.width * firstVp.height);
-    firstPage.cleanup(); // Clean up first inspection page immediately
+    firstPage.cleanup();
 
-    // Analytical calculation of optimal scale and quality
-    let activeScale: number;
-    let activeQuality: number;
+    const analyticalScale = Math.max(0.25, Math.min(2.1, Math.sqrt((targetBytesPerPage * 9.0) / pageArea)));
+    const probeScale = Math.max(0.45, Math.min(1.6, analyticalScale));
+    const probeQuality = Math.max(0.32, Math.min(0.84, 0.44 + 0.36 * (probeScale / 1.6)));
 
-    if (!isTargetMode && options.quality !== undefined) {
-      // Quality-based mode
-      activeQuality = Math.max(0.25, Math.min(0.95, options.quality));
-      activeScale = Math.max(0.75, Math.min(1.8, 0.80 + options.quality * 0.85));
-    } else {
-      // Target KB mode: calculate optimal scale based on pixel budget (~0.10 bytes/pixel for JPEG at quality 0.75)
-      const targetScale = Math.sqrt((targetBytesPerPage * 9.5) / pageArea);
-      activeScale = Math.max(0.65, Math.min(1.8, targetScale));
-      activeQuality = Math.max(0.38, Math.min(0.85, 0.50 + 0.35 * (activeScale / 1.8)));
-    }
+    const probeRendered = await renderPageBitmap(1, probeScale);
+    const probeResult = await workerBridge.encodeImageBitmap(probeRendered.bitmap, {
+      width: probeRendered.renderW,
+      height: probeRendered.renderH,
+      quality: probeQuality,
+      mimeType: 'image/jpeg',
+      signal: options.signal,
+    });
 
-    const newPdfDoc = await PDFDocument.create();
-    let accumulatedBytes = 0;
+    const probeBytesPerPixel = probeResult.size / Math.max(1, probeRendered.renderW * probeRendered.renderH);
+    const desiredPixels = targetBytesPerPage / Math.max(0.02, probeBytesPerPixel);
+    const calibratedScale = Math.max(0.24, Math.min(2.2, Math.sqrt(desiredPixels / pageArea)));
+    const ratioFromProbe = targetBytesPerPage / Math.max(1, probeResult.size);
+    const calibratedQuality = Math.max(
+      0.24,
+      Math.min(0.90, probeQuality * Math.pow(ratioFromProbe, 0.28))
+    );
 
-    // Hard ceiling on max pixel dimension (1400px gives ultra-sharp 150-200 DPI while preventing multi-megabyte canvas allocations)
-    const MAX_PAGE_PIXEL_DIM = 1400;
+    const runRasterPass = async (
+      initialScale: number,
+      initialQuality: number,
+      progressBase: number,
+      progressSpan: number,
+      fixedCalibration: boolean = false
+    ): Promise<Uint8Array> => {
+      const newPdfDoc = await PDFDocument.create();
+      let activeScale = initialScale;
+      let activeQuality = initialQuality;
+      let accumulatedBytes = 0;
+      let completedPages = 0;
 
-    // Single reusable canvas for rendering when OffscreenCanvas is unavailable
-    let reusableCanvas: HTMLCanvasElement | null = null;
+      interface InFlightPage {
+        origW: number;
+        origH: number;
+        encodePromise: Promise<EncodeTaskResult>;
+      }
+      const inFlight: InFlightPage[] = [];
+      const CONCURRENCY = 2;
 
-    // Pipelining queue: Keep at most 2 rendered pages encoding in worker while next is rendering
-    interface InFlightPage {
-      pageWidth: number;
-      pageHeight: number;
-      encodePromise: Promise<EncodeTaskResult>;
-    }
-    const inFlight: InFlightPage[] = [];
-    const CONCURRENCY = 2;
+      const drainOne = async () => {
+        const item = inFlight.shift();
+        if (!item) return;
+        const { buffer, size } = await item.encodePromise;
+        accumulatedBytes += size;
+        completedPages++;
+        const embeddedImg = await newPdfDoc.embedJpg(new Uint8Array(buffer));
+        const newPage = newPdfDoc.addPage([item.origW, item.origH]);
+        newPage.drawImage(embeddedImg, {
+          x: 0,
+          y: 0,
+          width: item.origW,
+          height: item.origH,
+        });
+      };
 
-    const drainOnePage = async () => {
-      const item = inFlight.shift();
-      if (!item) return;
-      const { buffer, size } = await item.encodePromise;
-      accumulatedBytes += size;
-      const embeddedImg = await newPdfDoc.embedJpg(new Uint8Array(buffer));
-      const newPage = newPdfDoc.addPage([item.pageWidth, item.pageHeight]);
-      newPage.drawImage(embeddedImg, {
-        x: 0,
-        y: 0,
-        width: item.pageWidth,
-        height: item.pageHeight,
-      });
+      for (let i = 1; i <= numPages; i++) {
+        options.signal?.throwIfAborted();
+        const pct = Math.round(progressBase + (i / numPages) * progressSpan);
+        options.onProgress?.(
+          pct,
+          `Compressing page ${i} of ${numPages}${isTargetMode ? ` (Target: ${targetKbDisplay} KB)` : ''}...`
+        );
+
+        // Closed-loop feedback ONLY after at least 1 page has actually finished encoding
+        if (isTargetMode && !fixedCalibration && completedPages > 0) {
+          const pagesLeft = Math.max(1, numPages - completedPages);
+          const remainingBudget = Math.max(1200 * pagesLeft, targetImageBudget - accumulatedBytes);
+          const targetForThisPage = Math.max(1200, Math.floor(remainingBudget / pagesLeft));
+          const avgActualPerPage = accumulatedBytes / completedPages;
+          const rawRatio = targetForThisPage / Math.max(1, avgActualPerPage);
+          const boundedRatio = Math.max(0.28, Math.min(1.5, rawRatio));
+          activeScale = Math.max(0.22, Math.min(2.2, activeScale * Math.pow(boundedRatio, 0.42)));
+          activeQuality = Math.max(0.20, Math.min(0.92, activeQuality * Math.pow(boundedRatio, 0.28)));
+        }
+
+        const rendered = await renderPageBitmap(i, activeScale);
+        const encodePromise = workerBridge.encodeImageBitmap(rendered.bitmap, {
+          width: rendered.renderW,
+          height: rendered.renderH,
+          quality: activeQuality,
+          mimeType: 'image/jpeg',
+          signal: options.signal,
+        });
+
+        inFlight.push({
+          origW: rendered.origW,
+          origH: rendered.origH,
+          encodePromise,
+        });
+
+        if (inFlight.length >= CONCURRENCY) {
+          await drainOne();
+          await yieldToMain();
+        }
+      }
+
+      while (inFlight.length > 0) {
+        await drainOne();
+      }
+
+      options.signal?.throwIfAborted();
+      const saved = await newPdfDoc.save({ useObjectStreams: true });
+      return new Uint8Array(saved);
     };
 
-    for (let i = 1; i <= numPages; i++) {
-      options.signal?.throwIfAborted();
+    let bestBytes = await runRasterPass(calibratedScale, calibratedQuality, 38, 46, false);
 
-      const pagePct = 42 + Math.round((i / numPages) * 52);
-      options.onProgress?.(
-        pagePct,
-        `Compressing page ${i} of ${numPages}${isTargetMode ? ` (Target: ${targetKbDisplay} KB)` : ''}...`
-      );
+    // STAGE 3: Precision Target Verification & Correction Passes (eliminates overshoot AND maximizes sharpness on undershoot!)
+    if (isTargetMode) {
+      let curScale = calibratedScale;
+      let curQuality = calibratedQuality;
 
-      const page = await pdfDoc.getPage(i);
-      const pageOrigViewport = page.getViewport({ scale: 1.0 });
+      for (let attempt = 0; attempt < 3; attempt++) {
+        options.signal?.throwIfAborted();
+        const overshot = bestBytes.length > targetBytes;
+        const significantUndershoot =
+          numPages <= 6 &&
+          bestBytes.length < targetBytes * 0.72 &&
+          (curQuality < 0.86 || curScale < 1.9);
 
-      // Dynamic closed-loop adjustment for remaining pages in target mode
-      if (isTargetMode && i > 1) {
-        const pagesLeft = numPages - i + 1;
-        const remainingBudget = Math.max(3 * 1024 * pagesLeft, targetImageBudget - accumulatedBytes);
-        const targetForThisPage = Math.max(3 * 1024, Math.floor(remainingBudget / pagesLeft));
+        if (!overshot && (!significantUndershoot || attempt >= 2)) break;
 
-        const avgActualPerPage = accumulatedBytes / (i - 1);
-        const dynamicRatio = targetForThisPage / Math.max(1, avgActualPerPage);
-        activeScale = Math.max(0.60, Math.min(1.8, activeScale * Math.pow(dynamicRatio, 0.45)));
-        activeQuality = Math.max(0.35, Math.min(0.85, activeQuality * Math.pow(dynamicRatio, 0.25)));
-      }
+        const targetGoal = targetBytes * 0.92;
+        const adjustRatio = targetGoal / Math.max(1, bestBytes.length);
 
-      // Constrain effective scale so neither canvas width nor height exceeds MAX_PAGE_PIXEL_DIM
-      const maxDim = Math.max(pageOrigViewport.width, pageOrigViewport.height);
-      const maxAllowedScale = MAX_PAGE_PIXEL_DIM / Math.max(1, maxDim);
-      const effectiveScale = Math.min(activeScale, Math.max(0.35, maxAllowedScale));
+        if (overshot) {
+          options.onProgress?.(
+            87 + attempt * 4,
+            `Fine-tuning compression to strictly fit under ${targetKbDisplay} KB...`
+          );
+          const minScale = attempt >= 1 ? 0.14 : 0.22;
+          const minQuality = attempt >= 1 ? 0.14 : 0.20;
+          curScale = Math.max(minScale, curScale * Math.pow(adjustRatio, 0.50));
+          curQuality = Math.max(minQuality, curQuality * Math.pow(adjustRatio, 0.42));
+        } else {
+          options.onProgress?.(
+            87 + attempt * 4,
+            `Boosting sharpness to utilize full ${targetKbDisplay} KB budget...`
+          );
+          curScale = Math.min(2.2, curScale * Math.pow(adjustRatio, 0.42));
+          curQuality = Math.min(0.90, curQuality * Math.pow(adjustRatio, 0.35));
+        }
 
-      const renderViewport = page.getViewport({ scale: effectiveScale });
-      const renderW = Math.max(1, Math.floor(renderViewport.width));
-      const renderH = Math.max(1, Math.floor(renderViewport.height));
-
-      let bitmap: ImageBitmap;
-
-      if (typeof OffscreenCanvas !== 'undefined') {
-        const offscreen = new OffscreenCanvas(renderW, renderH);
-        const ctx = offscreen.getContext('2d', { alpha: false });
-        if (!ctx) throw new Error('OffscreenCanvas 2D context unavailable');
-        ctx.fillStyle = '#ffffff';
-        ctx.fillRect(0, 0, renderW, renderH);
-
-        // eslint-disable-next-line @typescript-eslint/no-explicit-any
-        const renderTask = page.render({ canvasContext: ctx, viewport: renderViewport, intent: 'display' } as any);
-        await renderTask.promise;
-        bitmap = offscreen.transferToImageBitmap();
-      } else {
-        if (!reusableCanvas) reusableCanvas = document.createElement('canvas');
-        reusableCanvas.width = renderW;
-        reusableCanvas.height = renderH;
-        const ctx = reusableCanvas.getContext('2d', { alpha: false });
-        if (!ctx) throw new Error('Canvas 2D context unavailable');
-        ctx.fillStyle = '#ffffff';
-        ctx.fillRect(0, 0, renderW, renderH);
-
-        // eslint-disable-next-line @typescript-eslint/no-explicit-any
-        const renderTask = page.render({ canvasContext: ctx, canvas: reusableCanvas, viewport: renderViewport, intent: 'display' } as any);
-        await renderTask.promise;
-        bitmap = await createImageBitmap(reusableCanvas);
-      }
-
-      // Clean up pdfjs page structures from memory immediately
-      page.cleanup();
-
-      // Dispatch async encoding off the main thread to Web Worker
-      const encodePromise = workerBridge.encodeImageBitmap(bitmap, {
-        width: renderW,
-        height: renderH,
-        quality: activeQuality,
-        mimeType: 'image/jpeg',
-        signal: options.signal,
-      });
-
-      inFlight.push({
-        pageWidth: pageOrigViewport.width,
-        pageHeight: pageOrigViewport.height,
-        encodePromise,
-      });
-
-      if (inFlight.length >= CONCURRENCY) {
-        await drainOnePage();
+        const candidate = await runRasterPass(curScale, curQuality, 88 + attempt * 3, 3, true);
+        if (overshot) {
+          // Keep candidate if it's smaller or fits target
+          if (candidate.length < bestBytes.length) {
+            bestBytes = candidate;
+          }
+        } else if (candidate.length <= targetBytes && candidate.length > bestBytes.length) {
+          bestBytes = candidate;
+        }
       }
     }
 
-    // Drain remaining in-flight pages
-    while (inFlight.length > 0) {
-      await drainOnePage();
+    // Never return a file larger than original in non-target smart mode
+    if (!isTargetMode && bestVectorBytes && bestVectorBytes.length < bestBytes.length) {
+      bestBytes = bestVectorBytes;
     }
 
-    options.signal?.throwIfAborted();
-    options.onProgress?.(98, 'Finalizing optimized PDF container...');
-    const compressedBytes = await newPdfDoc.save({ useObjectStreams: true });
-    let finalBytes: Uint8Array = new Uint8Array(compressedBytes);
-
-    // Only align bytes if strictly opted in
+    let finalBytes: Uint8Array = bestBytes;
     if (options.exactPadding && isTargetMode && targetBytes && finalBytes.length < targetBytes && originalSize > targetBytes) {
       finalBytes = alignPdfBytesToTarget(finalBytes, targetBytes);
     }
 
+    options.onProgress?.(100, 'Optimization complete!');
     const newSize = finalBytes.length;
     const savingsPercent = Math.max(0, Math.round(((originalSize - newSize) / originalSize) * 100));
 
     return {
-      blob: new Blob([finalBytes as unknown as BlobPart], { type: 'application/pdf' }),
+      blob: new Blob([new Uint8Array(finalBytes) as unknown as BlobPart], { type: 'application/pdf' }),
       originalSize,
       newSize,
       savingsPercent,
@@ -437,17 +819,14 @@ export async function compressPDF(
     if (options.signal?.aborted) {
       throw new DOMException('Operation aborted', 'AbortError');
     }
-    console.error('Advanced PDF raster compression error:', err);
+    console.error('PDF compression error:', err);
     const errMsg = err instanceof Error ? err.message : String(err);
     throw new Error(`PDF compression failed: ${errMsg}`);
   } finally {
+    notifyProcessingActivity(false);
     workerBridge.terminate();
     if (pdfDoc) {
-      try {
-        await pdfDoc.destroy();
-      } catch (e) {
-        console.warn('PDFDoc destroy fallback:', e);
-      }
+      await destroyPdfDocument(pdfDoc);
     }
   }
 }
@@ -467,12 +846,13 @@ export async function rotatePDF(
     if (pageSelection === 'all' || (pageSelection === 'odd' && isOdd) || (pageSelection === 'even' && !isOdd)) {
       const page = pdf.getPage(i);
       const currentRotation = page.getRotation().angle;
-      page.setRotation(degrees((currentRotation + rotationAngle) % 360));
+      const nextRot = (((currentRotation + rotationAngle) % 360) + 360) % 360;
+      page.setRotation(degrees(nextRot));
     }
   }
 
-  const pdfBytes = await pdf.save();
-  return new Blob([pdfBytes as unknown as BlobPart], { type: 'application/pdf' });
+  const pdfBytes = await pdf.save({ useObjectStreams: true });
+  return new Blob([new Uint8Array(pdfBytes) as unknown as BlobPart], { type: 'application/pdf' });
 }
 
 export interface ReorderPagePlanItem {
@@ -480,38 +860,6 @@ export interface ReorderPagePlanItem {
   originalIndex?: number;
   imageFile?: File;
   rotation?: number;
-}
-
-// Helper to convert any image format (JPG, PNG, WebP) to PDF-compatible bytes
-async function prepareImageBytesForPdf(file: File): Promise<{ bytes: Uint8Array; isPng: boolean }> {
-  if (file.type.includes('png')) {
-    return { bytes: new Uint8Array(await file.arrayBuffer()), isPng: true };
-  }
-  if (file.type.includes('jpeg') || file.type.includes('jpg')) {
-    return { bytes: new Uint8Array(await file.arrayBuffer()), isPng: false };
-  }
-  // Convert WebP / GIF / etc. via canvas to high-res JPEG
-  if (typeof window !== 'undefined' && 'createImageBitmap' in window) {
-    try {
-      const bmp = await createImageBitmap(file);
-      const canvas = document.createElement('canvas');
-      canvas.width = bmp.width;
-      canvas.height = bmp.height;
-      const ctx = canvas.getContext('2d');
-      if (ctx) {
-        ctx.fillStyle = '#ffffff';
-        ctx.fillRect(0, 0, canvas.width, canvas.height);
-        ctx.drawImage(bmp, 0, 0);
-        const blob = await new Promise<Blob | null>((res) => canvas.toBlob(res, 'image/jpeg', 0.94));
-        if (blob) {
-          return { bytes: new Uint8Array(await blob.arrayBuffer()), isPng: false };
-        }
-      }
-    } catch (e) {
-      console.warn('Image rasterization fallback:', e);
-    }
-  }
-  return { bytes: new Uint8Array(await file.arrayBuffer()), isPng: false };
 }
 
 // 5. REORDER / ORGANIZE PDF (Supports reordering, rotating, and replacing/inserting images from device)
@@ -524,12 +872,10 @@ export async function reorderPDF(
   const srcPdf = await PDFDocument.load(arrayBuffer, { ignoreEncryption: true });
   const newPdf = await PDFDocument.create();
 
-  // Get default page dimensions from source PDF (fallback to standard A4)
   const firstSrcPage = srcPdf.getPages()[0];
   const defaultPageW = firstSrcPage ? firstSrcPage.getWidth() : 595.28;
   const defaultPageH = firstSrcPage ? firstSrcPage.getHeight() : 841.89;
 
-  // Normalize items
   const planItems: ReorderPagePlanItem[] = [];
   pageOrder.forEach((item, i) => {
     if (typeof item === 'number') {
@@ -569,19 +915,16 @@ export async function reorderPDF(
       const extraRot = item.rotation || 0;
       if (extraRot) {
         const currentRot = copiedPage.getRotation().angle;
-        copiedPage.setRotation(degrees((currentRot + extraRot) % 360));
+        const nextRot = (((currentRot + extraRot) % 360) + 360) % 360;
+        copiedPage.setRotation(degrees(nextRot));
       }
       newPdf.addPage(copiedPage);
     } else if (item.type === 'image' && item.imageFile) {
-      // Embed image selected directly from device
       const { bytes, isPng } = await prepareImageBytesForPdf(item.imageFile);
       const embedded = isPng ? await newPdf.embedPng(bytes) : await newPdf.embedJpg(bytes);
 
       const imgW = embedded.width;
       const imgH = embedded.height;
-
-      // Fit image neatly inside document bounds
-      const margin = 0;
       const pageW = defaultPageW;
       const pageH = defaultPageH;
       const scale = Math.min(pageW / imgW, pageH / imgH);
@@ -594,16 +937,21 @@ export async function reorderPDF(
         y: (pageH - drawH) / 2,
         width: drawW,
         height: drawH,
-        rotate: degrees((item.rotation || 0) % 360),
       });
+
+      // Apply page-level clockwise rotation cleanly so image never swings off-page!
+      const rot = (((item.rotation || 0) % 360) + 360) % 360;
+      if (rot !== 0) {
+        newPage.setRotation(degrees(rot));
+      }
     }
   }
 
-  const pdfBytes = await newPdf.save();
-  return new Blob([pdfBytes as unknown as BlobPart], { type: 'application/pdf' });
+  const pdfBytes = await newPdf.save({ useObjectStreams: true });
+  return new Blob([new Uint8Array(pdfBytes) as unknown as BlobPart], { type: 'application/pdf' });
 }
 
-// 6. WATERMARK PDF
+// 6. WATERMARK PDF (Mathematically centered rotated placement + optional tiled watermark)
 export async function watermarkPDF(
   file: File,
   text: string,
@@ -612,17 +960,17 @@ export async function watermarkPDF(
     opacity?: number;
     rotation?: number;
     color?: string;
+    tiled?: boolean;
   } = {}
 ): Promise<Blob> {
   const arrayBuffer = await fileToArrayBuffer(file);
   const pdf = await PDFDocument.load(arrayBuffer, { ignoreEncryption: true });
   const font = await pdf.embedFont(StandardFonts.HelveticaBold);
 
-  const fontSize = options.fontSize || 48;
+  const requestedFontSize = options.fontSize || 48;
   const opacity = options.opacity !== undefined ? options.opacity : 0.25;
   const rot = options.rotation !== undefined ? options.rotation : 45;
 
-  // Hex color to RGB
   let r = 0.5, g = 0.5, b = 0.5;
   if (options.color && options.color.startsWith('#') && options.color.length === 7) {
     r = parseInt(options.color.slice(1, 3), 16) / 255;
@@ -630,33 +978,76 @@ export async function watermarkPDF(
     b = parseInt(options.color.slice(5, 7), 16) / 255;
   }
 
-  const safeText = sanitizeForPdf(text);
+  const safeText = sanitizeForPdf(text || 'CONFIDENTIAL');
   const pages = pdf.getPages();
-  for (const page of pages) {
-    const { width, height } = page.getSize();
-    const textWidth = font.widthOfTextAtSize(safeText, fontSize);
-    const textHeight = font.heightAtSize(fontSize);
 
-    page.drawText(safeText, {
-      x: width / 2 - textWidth / 2,
-      y: height / 2 - textHeight / 2,
-      size: fontSize,
-      font,
-      color: rgb(r, g, b),
-      opacity,
-      rotate: degrees(rot),
-    });
+  for (const page of pages) {
+    const box = page.getCropBox();
+    const cx = box.x + box.width / 2;
+    const cy = box.y + box.height / 2;
+
+    if (options.tiled) {
+      const tileFontSize = Math.min(requestedFontSize, 26);
+      const tw = font.widthOfTextAtSize(safeText, tileFontSize);
+      const th = font.heightAtSize(tileFontSize);
+      const stepX = Math.max(tw + 60, box.width / 3);
+      const stepY = Math.max(th + 80, box.height / 4);
+      const rad = (rot * Math.PI) / 180;
+      const cos = Math.cos(rad);
+      const sin = Math.sin(rad);
+
+      for (let gx = box.x + stepX * 0.45; gx < box.x + box.width; gx += stepX) {
+        for (let gy = box.y + stepY * 0.45; gy < box.y + box.height; gy += stepY) {
+          const dx = (tw / 2) * cos - (th / 2) * sin;
+          const dy = (tw / 2) * sin + (th / 2) * cos;
+          page.drawText(safeText, {
+            x: gx - dx,
+            y: gy - dy,
+            size: tileFontSize,
+            font,
+            color: rgb(r, g, b),
+            opacity,
+            rotate: degrees(rot),
+          });
+        }
+      }
+    } else {
+      // Auto-fit fontSize if text is wider than page diagonal
+      const maxSpan = Math.hypot(box.width, box.height) * 0.72;
+      let fontSize = requestedFontSize;
+      let textWidth = font.widthOfTextAtSize(safeText, fontSize);
+      if (textWidth > maxSpan && textWidth > 0) {
+        fontSize = Math.max(12, Math.floor(fontSize * (maxSpan / textWidth)));
+        textWidth = font.widthOfTextAtSize(safeText, fontSize);
+      }
+      const textHeight = font.heightAtSize(fontSize);
+
+      // Center text precisely around (cx, cy) accounting for rotation pivot at baseline start
+      const rad = (rot * Math.PI) / 180;
+      const dx = (textWidth / 2) * Math.cos(rad) - (textHeight / 2) * Math.sin(rad);
+      const dy = (textWidth / 2) * Math.sin(rad) + (textHeight / 2) * Math.cos(rad);
+
+      page.drawText(safeText, {
+        x: cx - dx,
+        y: cy - dy,
+        size: fontSize,
+        font,
+        color: rgb(r, g, b),
+        opacity,
+        rotate: degrees(rot),
+      });
+    }
   }
 
-  const pdfBytes = await pdf.save();
-  return new Blob([pdfBytes as unknown as BlobPart], { type: 'application/pdf' });
+  const pdfBytes = await pdf.save({ useObjectStreams: true });
+  return new Blob([new Uint8Array(pdfBytes) as unknown as BlobPart], { type: 'application/pdf' });
 }
 
-// 7. ADD PAGE NUMBERS
+// 7. ADD PAGE NUMBERS (Respects CropBox origin and supports 6 positions + startPage + fontSize)
 export async function addPageNumbersPDF(
   file: File,
   options: {
-    position?: 'bottom-center' | 'bottom-right' | 'top-right';
+    position?: 'bottom-center' | 'bottom-right' | 'bottom-left' | 'top-right' | 'top-center' | 'top-left';
     format?: 'Page X of Y' | 'X / Y' | 'X';
     startPage?: number;
     fontSize?: number;
@@ -674,25 +1065,28 @@ export async function addPageNumbersPDF(
 
   for (let i = 0; i < count; i++) {
     const page = pdf.getPage(i);
-    const { width, height } = page.getSize();
+    const box = page.getCropBox();
     const currNum = startNum + i;
+    const totalNum = count + startNum - 1;
 
     let text = `${currNum}`;
-    if (format === 'Page X of Y') text = `Page ${currNum} of ${count + startNum - 1}`;
-    else if (format === 'X / Y') text = `${currNum} / ${count + startNum - 1}`;
+    if (format === 'Page X of Y') text = `Page ${currNum} of ${totalNum}`;
+    else if (format === 'X / Y') text = `${currNum} / ${totalNum}`;
 
     const safeText = sanitizeForPdf(text);
     const textWidth = font.widthOfTextAtSize(safeText, fontSize);
 
-    let x = width / 2 - textWidth / 2;
-    let y = 25;
+    let x = box.x + box.width / 2 - textWidth / 2;
+    let y = box.y + 24;
 
-    if (pos === 'bottom-right') {
-      x = width - textWidth - 30;
-      y = 25;
-    } else if (pos === 'top-right') {
-      x = width - textWidth - 30;
-      y = height - 30;
+    if (pos.includes('right')) {
+      x = box.x + box.width - textWidth - 28;
+    } else if (pos.includes('left')) {
+      x = box.x + 28;
+    }
+
+    if (pos.startsWith('top')) {
+      y = box.y + box.height - 28;
     }
 
     page.drawText(safeText, {
@@ -700,21 +1094,30 @@ export async function addPageNumbersPDF(
       y,
       size: fontSize,
       font,
-      color: rgb(0.3, 0.3, 0.3),
+      color: rgb(0.25, 0.25, 0.25),
     });
   }
 
-  const pdfBytes = await pdf.save();
-  return new Blob([pdfBytes as unknown as BlobPart], { type: 'application/pdf' });
+  const pdfBytes = await pdf.save({ useObjectStreams: true });
+  return new Blob([new Uint8Array(pdfBytes) as unknown as BlobPart], { type: 'application/pdf' });
 }
 
-// 8. REMOVE PAGES
-export async function removePagesPDF(file: File, pagesToRemove: number[]): Promise<Blob> {
+// 8. REMOVE PAGES (Supports individual numbers AND ranges like "2-4, 7")
+export async function removePagesPDF(file: File, pagesToRemove: number[] | string): Promise<Blob> {
   const arrayBuffer = await fileToArrayBuffer(file);
   const srcPdf = await PDFDocument.load(arrayBuffer, { ignoreEncryption: true });
   const total = srcPdf.getPageCount();
 
-  const removeSet = new Set(pagesToRemove.map((p) => p - 1)); // 0-indexed
+  const removeIndices =
+    typeof pagesToRemove === 'string'
+      ? parsePageRanges(pagesToRemove, total)
+      : pagesToRemove.map((p) => p - 1).filter((i) => i >= 0 && i < total);
+
+  if (removeIndices.length === 0) {
+    throw new Error(`No valid page numbers matched (document has ${total} page${total === 1 ? '' : 's'}).`);
+  }
+
+  const removeSet = new Set(removeIndices);
   const keepIndices: number[] = [];
 
   for (let i = 0; i < total; i++) {
@@ -731,11 +1134,11 @@ export async function removePagesPDF(file: File, pagesToRemove: number[]): Promi
   const copiedPages = await newPdf.copyPages(srcPdf, keepIndices);
   copiedPages.forEach((p) => newPdf.addPage(p));
 
-  const pdfBytes = await newPdf.save();
-  return new Blob([pdfBytes as unknown as BlobPart], { type: 'application/pdf' });
+  const pdfBytes = await newPdf.save({ useObjectStreams: true });
+  return new Blob([new Uint8Array(pdfBytes) as unknown as BlobPart], { type: 'application/pdf' });
 }
 
-// 9. METADATA EDITOR
+// 9. METADATA EDITOR (Edit or Wipe all metadata)
 export async function editPDFMetadata(
   file: File,
   meta: {
@@ -743,66 +1146,79 @@ export async function editPDFMetadata(
     author?: string;
     subject?: string;
     keywords?: string;
+    wipeAll?: boolean;
   }
 ): Promise<Blob> {
   const arrayBuffer = await fileToArrayBuffer(file);
   const pdf = await PDFDocument.load(arrayBuffer, { ignoreEncryption: true });
 
-  if (meta.title !== undefined) pdf.setTitle(meta.title);
-  if (meta.author !== undefined) pdf.setAuthor(meta.author);
-  if (meta.subject !== undefined) pdf.setSubject(meta.subject);
-  if (meta.keywords !== undefined) {
-    const kws = meta.keywords.split(',').map((k) => k.trim()).filter(Boolean);
-    pdf.setKeywords(kws);
+  if (meta.wipeAll) {
+    pdf.setTitle('');
+    pdf.setAuthor('');
+    pdf.setSubject('');
+    pdf.setKeywords([]);
+    pdf.setCreator('');
+    pdf.setProducer('');
+  } else {
+    if (meta.title !== undefined) pdf.setTitle(meta.title);
+    if (meta.author !== undefined) pdf.setAuthor(meta.author);
+    if (meta.subject !== undefined) pdf.setSubject(meta.subject);
+    if (meta.keywords !== undefined) {
+      const kws = meta.keywords.split(',').map((k) => k.trim()).filter(Boolean);
+      pdf.setKeywords(kws);
+    }
   }
 
-  const pdfBytes = await pdf.save();
-  return new Blob([pdfBytes as unknown as BlobPart], { type: 'application/pdf' });
+  const pdfBytes = await pdf.save({ useObjectStreams: true });
+  return new Blob([new Uint8Array(pdfBytes) as unknown as BlobPart], { type: 'application/pdf' });
 }
 
-// 10. IMAGES TO PDF (Borderless exact image pages by default, zero white margins)
+// 10. IMAGES TO PDF (Borderless exact image pages by default + EXIF orientation & scan enhancement)
 export async function imagesToPDF(
   imageFiles: File[],
   options: {
     pageSize?: 'a4' | 'letter' | 'fit';
     orientation?: 'portrait' | 'landscape' | 'auto';
     margin?: number;
+    enhanceScan?: boolean;
   } = {}
 ): Promise<Blob> {
   const pdf = await PDFDocument.create();
   const pageSize = options.pageSize || 'fit';
-  // Default margin is 0: borderless exact image fit with no white borders
   const margin = options.margin !== undefined ? Math.max(0, options.margin) : 0;
 
-  // Dimensions in points (72 points = 1 inch)
   const SIZES = {
     a4: { width: 595.28, height: 841.89 },
     letter: { width: 612.0, height: 792.0 },
   };
 
-  for (const imgFile of imageFiles) {
-    const { bytes, isPng } = await prepareImageBytesForPdf(imgFile);
+  for (let i = 0; i < imageFiles.length; i++) {
+    const imgFile = imageFiles[i];
+    const { bytes, isPng } = await prepareImageBytesForPdf(imgFile, { enhanceScan: options.enhanceScan });
     let embeddedImg;
 
     try {
       embeddedImg = isPng ? await pdf.embedPng(bytes) : await pdf.embedJpg(bytes);
     } catch {
-      // Fallback: rasterize via canvas if direct embedding failed
       if (typeof window !== 'undefined') {
         const bmp = await createImageBitmap(imgFile);
-        const canvas = document.createElement('canvas');
-        canvas.width = bmp.width;
-        canvas.height = bmp.height;
-        const ctx = canvas.getContext('2d');
-        if (ctx) {
-          ctx.fillStyle = '#ffffff';
-          ctx.fillRect(0, 0, canvas.width, canvas.height);
-          ctx.drawImage(bmp, 0, 0);
-          const fallbackBlob = await new Promise<Blob | null>((res) => canvas.toBlob(res, 'image/jpeg', 0.95));
-          if (fallbackBlob) {
-            const fallbackBytes = new Uint8Array(await fallbackBlob.arrayBuffer());
-            embeddedImg = await pdf.embedJpg(fallbackBytes);
+        try {
+          const canvas = document.createElement('canvas');
+          canvas.width = bmp.width;
+          canvas.height = bmp.height;
+          const ctx = canvas.getContext('2d', { alpha: false });
+          if (ctx) {
+            ctx.fillStyle = '#ffffff';
+            ctx.fillRect(0, 0, canvas.width, canvas.height);
+            ctx.drawImage(bmp, 0, 0);
+            const fallbackBlob = await new Promise<Blob | null>((res) => canvas.toBlob(res, 'image/jpeg', 0.95));
+            if (fallbackBlob) {
+              const fallbackBytes = new Uint8Array(await fallbackBlob.arrayBuffer());
+              embeddedImg = await pdf.embedJpg(fallbackBytes);
+            }
           }
+        } finally {
+          if (typeof bmp.close === 'function') bmp.close();
         }
       }
       if (!embeddedImg) {
@@ -820,12 +1236,10 @@ export async function imagesToPDF(
     let y: number;
 
     if (pageSize === 'fit') {
-      // EXACT IMAGE AS PDF - 100% BORDERLESS at standard document scale
-      const basePoints = 595.28; // Standard A4 width reference in points
+      const basePoints = 595.28;
       let naturalW = imgW;
       let naturalH = imgH;
 
-      // If raw image pixel dimensions are large (e.g. 3000x4000 camera photo), normalize page coordinate points to standard document scale
       if (imgW > 1200 || imgH > 1200) {
         if (imgW >= imgH) {
           naturalW = (imgW / imgH) * basePoints;
@@ -852,7 +1266,6 @@ export async function imagesToPDF(
         y = margin;
       }
     } else {
-      // Fixed page size (A4 / Letter)
       const base = SIZES[pageSize] || SIZES.a4;
       const isLandscape =
         options.orientation === 'landscape' ||
@@ -879,10 +1292,58 @@ export async function imagesToPDF(
       width: drawW,
       height: drawH,
     });
+
+    if (i % 4 === 3) await yieldToMain();
   }
 
-  const pdfBytes = await pdf.save();
-  return new Blob([pdfBytes as unknown as BlobPart], { type: 'application/pdf' });
+  const pdfBytes = await pdf.save({ useObjectStreams: true });
+  return new Blob([new Uint8Array(pdfBytes) as unknown as BlobPart], { type: 'application/pdf' });
+}
+
+// Helper to wrap arbitrary long tokens (such as URLs) safely
+function wrapTextWords(
+  text: string,
+  maxWidth: number,
+  measureWidth: (str: string) => number
+): string[] {
+  const words = text.split(' ');
+  const lines: string[] = [];
+  let currentLine = '';
+
+  const pushWrappedToken = (token: string) => {
+    let chunk = '';
+    for (const ch of token) {
+      if (measureWidth(chunk + ch) > maxWidth && chunk.length > 0) {
+        lines.push(chunk);
+        chunk = ch;
+      } else {
+        chunk += ch;
+      }
+    }
+    if (chunk) currentLine = chunk;
+  };
+
+  for (const word of words) {
+    const candidate = currentLine ? `${currentLine} ${word}` : word;
+    if (measureWidth(candidate) <= maxWidth) {
+      currentLine = candidate;
+    } else {
+      if (currentLine) {
+        lines.push(currentLine);
+        currentLine = '';
+      }
+      if (measureWidth(word) > maxWidth) {
+        pushWrappedToken(word);
+      } else {
+        currentLine = word;
+      }
+    }
+  }
+
+  if (currentLine || lines.length === 0) {
+    lines.push(currentLine);
+  }
+  return lines;
 }
 
 // 11. TEXT TO PDF
@@ -907,8 +1368,8 @@ export async function textToPDF(
   const boldFont = await pdf.embedFont(StandardFonts.HelveticaBold);
 
   const fontSize = options.fontSize || 10;
-  const lineHeight = fontSize * 1.4;
-  const margin = 40;
+  const lineHeight = fontSize * 1.45;
+  const margin = 42;
   const pageWidth = 595.28; // A4
   const pageHeight = 841.89;
   const maxContentWidth = pageWidth - margin * 2;
@@ -917,7 +1378,6 @@ export async function textToPDF(
   let currentPage = pdf.addPage([pageWidth, pageHeight]);
   let currentY = pageHeight - margin;
 
-  // Optional Title
   if (options.title) {
     const safeTitle = sanitizeForPdf(options.title);
     currentPage.drawText(safeTitle, {
@@ -925,9 +1385,9 @@ export async function textToPDF(
       y: currentY - 14,
       size: 16,
       font: boldFont,
-      color: rgb(0.1, 0.1, 0.1),
+      color: rgb(0.1, 0.1, 0.15),
     });
-    currentY -= 35;
+    currentY -= 36;
   }
 
   let lineCount = 1;
@@ -935,80 +1395,173 @@ export async function textToPDF(
   for (const rawLine of rawLines) {
     const safeLine = sanitizeForPdf(rawLine);
     const prefix = options.lineNumbers ? `${String(lineCount).padStart(3, ' ')} | ` : '';
-    const fullLine = prefix + safeLine;
+    const wrapped = wrapTextWords(prefix + safeLine, maxContentWidth, (s) => font.widthOfTextAtSize(s, fontSize));
 
-    // Word wrap long lines
-    const words = fullLine.split(' ');
-    let currentLine = '';
-
-    for (const word of words) {
-      const testLine = currentLine ? `${currentLine} ${word}` : word;
-      const testWidth = font.widthOfTextAtSize(testLine, fontSize);
-
-      if (testWidth > maxContentWidth && currentLine) {
-        if (currentY - lineHeight < margin) {
-          currentPage = pdf.addPage([pageWidth, pageHeight]);
-          currentY = pageHeight - margin;
-        }
-
-        currentPage.drawText(currentLine, {
-          x: margin,
-          y: currentY,
-          size: fontSize,
-          font,
-          color: rgb(0.15, 0.15, 0.15),
-        });
-        currentY -= lineHeight;
-        currentLine = options.lineNumbers ? `    | ${word}` : word;
-      } else {
-        currentLine = testLine;
-      }
-    }
-
-    if (currentLine) {
+    for (let wIdx = 0; wIdx < wrapped.length; wIdx++) {
       if (currentY - lineHeight < margin) {
         currentPage = pdf.addPage([pageWidth, pageHeight]);
         currentY = pageHeight - margin;
       }
 
-      currentPage.drawText(currentLine, {
-        x: margin,
-        y: currentY,
-        size: fontSize,
-        font,
-        color: rgb(0.15, 0.15, 0.15),
-      });
+      const lineText =
+        wIdx > 0 && options.lineNumbers ? `    | ${wrapped[wIdx]}` : wrapped[wIdx];
+
+      if (lineText) {
+        currentPage.drawText(lineText, {
+          x: margin,
+          y: currentY,
+          size: fontSize,
+          font,
+          color: rgb(0.15, 0.15, 0.18),
+        });
+      }
       currentY -= lineHeight;
     }
 
     lineCount++;
   }
 
-  const pdfBytes = await pdf.save();
-  return new Blob([pdfBytes as unknown as BlobPart], { type: 'application/pdf' });
+  const pdfBytes = await pdf.save({ useObjectStreams: true });
+  return new Blob([new Uint8Array(pdfBytes) as unknown as BlobPart], { type: 'application/pdf' });
 }
 
-// 12. GET PDF PAGE COUNT & INFO
-export async function getPDFInfo(file: File): Promise<{ pageCount: number; title: string; author: string }> {
+// 12. GET PDF PAGE COUNT & METADATA INFO
+export async function getPDFInfo(file: File): Promise<{
+  pageCount: number;
+  title: string;
+  author: string;
+  subject: string;
+  keywords: string;
+  isEncrypted: boolean;
+}> {
   const arrayBuffer = await fileToArrayBuffer(file);
-  const pdf = await PDFDocument.load(arrayBuffer, { ignoreEncryption: true });
-  return {
-    pageCount: pdf.getPageCount(),
-    title: pdf.getTitle() || '',
-    author: pdf.getAuthor() || '',
-  };
+  const bytes = new Uint8Array(arrayBuffer);
+  const isEncrypted = isPdfEncryptedBytes(bytes);
+
+  try {
+    const pdf = await PDFDocument.load(arrayBuffer, { ignoreEncryption: true });
+    return {
+      pageCount: pdf.getPageCount(),
+      title: pdf.getTitle() || '',
+      author: pdf.getAuthor() || '',
+      subject: pdf.getSubject() || '',
+      keywords: pdf.getKeywords() || '',
+      isEncrypted,
+    };
+  } catch {
+    return {
+      pageCount: 0,
+      title: '',
+      author: '',
+      subject: '',
+      keywords: '',
+      isEncrypted,
+    };
+  }
 }
 
+// 13. UNLOCK PDF (Real decryption for standard password-protected PDFs AND .fileforge vaults)
+export async function unlockPDF(
+  file: File,
+  password?: string,
+  options: { onProgress?: (percent: number, message: string) => void; signal?: AbortSignal } = {}
+): Promise<Blob> {
+  options.signal?.throwIfAborted();
+  const buffer = await file.arrayBuffer();
+  const bytes = new Uint8Array(buffer);
 
-// 13. UNLOCK PDF (Strip permissions & passwords)
-export async function unlockPDF(file: File): Promise<Blob> {
-  const arrayBuffer = await fileToArrayBuffer(file);
-  const pdf = await PDFDocument.load(arrayBuffer, { ignoreEncryption: true });
-  const pdfBytes = await pdf.save();
-  return new Blob([pdfBytes as unknown as BlobPart], { type: 'application/pdf' });
+  // Case 1: FileForge AES-256-GCM vault
+  if (bytes.length >= 32 && bytes[0] === 0x46 && bytes[1] === 0x4f && bytes[2] === 0x52 && bytes[3] === 0x47) {
+    if (!password) {
+      throw new Error('This .fileforge vault is encrypted. Please enter your password to unlock it.');
+    }
+    return unlockFileWithPassword(file, password);
+  }
+
+  // Case 2: Unencrypted PDF -> strip any stale restrictions cleanly via pdf-lib
+  if (!isPdfEncryptedBytes(bytes)) {
+    const pdf = await PDFDocument.load(buffer, { ignoreEncryption: true });
+    const pdfBytes = await pdf.save({ useObjectStreams: true });
+    return new Blob([new Uint8Array(pdfBytes) as unknown as BlobPart], { type: 'application/pdf' });
+  }
+
+  // Case 3: Standard Encrypted PDF -> genuinely decrypt using PDF.js with password!
+  options.onProgress?.(15, 'Decrypting PDF security streams...');
+  notifyProcessingActivity(true);
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  let pdfDoc: any = null;
+
+  try {
+    const opened = await openPdfDocument(buffer, { password: password || '' });
+    pdfDoc = opened.doc;
+    const numPages: number = pdfDoc.numPages;
+
+    const unlockedPdf = await PDFDocument.create();
+    const canvas = document.createElement('canvas');
+
+    for (let i = 1; i <= numPages; i++) {
+      options.signal?.throwIfAborted();
+      options.onProgress?.(
+        Math.round(20 + (i / numPages) * 72),
+        `Decrypting & reconstructing page ${i} of ${numPages}...`
+      );
+
+      const page = await pdfDoc.getPage(i);
+      const origVp = page.getViewport({ scale: 1.0 });
+      const maxOrigDim = Math.max(origVp.width, origVp.height);
+      const renderScale = Math.min(2.2, Math.max(1.2, 2200 / Math.max(1, maxOrigDim)));
+      const renderVp = page.getViewport({ scale: renderScale });
+
+      canvas.width = Math.max(1, Math.floor(renderVp.width));
+      canvas.height = Math.max(1, Math.floor(renderVp.height));
+      const ctx = canvas.getContext('2d', { alpha: false });
+      if (!ctx) {
+        page.cleanup();
+        throw new Error('Canvas 2D context unavailable');
+      }
+
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      await page.render({ canvas, canvasContext: ctx, viewport: renderVp, background: '#ffffff' } as any).promise;
+      page.cleanup();
+
+      const blob = await new Promise<Blob>((resolve, reject) => {
+        canvas.toBlob(
+          (b) => (b ? resolve(b) : reject(new Error('Failed to export decrypted page'))),
+          'image/jpeg',
+          0.93
+        );
+      });
+
+      const imgBytes = new Uint8Array(await blob.arrayBuffer());
+      const embedded = await unlockedPdf.embedJpg(imgBytes);
+      const newPage = unlockedPdf.addPage([origVp.width, origVp.height]);
+      newPage.drawImage(embedded, { x: 0, y: 0, width: origVp.width, height: origVp.height });
+      await yieldToMain();
+    }
+
+    options.onProgress?.(96, 'Saving unlocked PDF...');
+    const finalBytes = await unlockedPdf.save({ useObjectStreams: true });
+    return new Blob([new Uint8Array(finalBytes) as unknown as BlobPart], { type: 'application/pdf' });
+  } catch (err: unknown) {
+    const errObj = err as { name?: string; code?: number; message?: string };
+    if (errObj?.name === 'PasswordException') {
+      if (errObj.code === 1) {
+        throw new Error('This PDF requires an open password. Please enter the PDF password above and try again.');
+      }
+      throw new Error('Incorrect PDF password. Could not decrypt the document.');
+    }
+    throw err;
+  } finally {
+    notifyProcessingActivity(false);
+    if (pdfDoc) {
+      await destroyPdfDocument(pdfDoc);
+    }
+  }
 }
 
-// 14. GRAYSCALE PDF (True monochrome/black-and-white conversion)
+// 14. GRAYSCALE PDF (True monochrome conversion accelerated by Web Worker)
 export async function grayscalePDF(
   file: File,
   options: {
@@ -1021,87 +1574,76 @@ export async function grayscalePDF(
   options.signal?.throwIfAborted();
 
   options.onProgress?.(10, 'Initializing grayscale monochrome rendering engine...');
+  notifyProcessingActivity(true);
 
-  const pdfjs = await import('pdfjs-dist/build/pdf.mjs');
-  if (!pdfjs.GlobalWorkerOptions.workerSrc) {
-    if (typeof window !== 'undefined') {
-      pdfjs.GlobalWorkerOptions.workerSrc = `${window.location.origin}/pdf.worker.min.mjs`;
-    } else {
-      pdfjs.GlobalWorkerOptions.workerSrc = `https://cdn.jsdelivr.net/npm/pdfjs-dist@${pdfjs.version}/build/pdf.worker.min.mjs`;
-    }
-  }
-
-  const loadingTask = pdfjs.getDocument({ data: new Uint8Array(arrayBuffer) });
+  const workerBridge = new CompressionWorkerBridge();
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   let pdfDoc: any = null;
 
   try {
-    pdfDoc = await loadingTask.promise;
+    const opened = await openPdfDocument(arrayBuffer);
+    pdfDoc = opened.doc;
     options.signal?.throwIfAborted();
     const numPages = pdfDoc.numPages;
     const newPdfDoc = await PDFDocument.create();
 
-    let canvas: HTMLCanvasElement | null = null;
+    let reusableCanvas: HTMLCanvasElement | null = null;
 
     for (let i = 1; i <= numPages; i++) {
       options.signal?.throwIfAborted();
-      const pct = Math.round(15 + (i / numPages) * 75);
+      const pct = Math.round(15 + (i / numPages) * 78);
       options.onProgress?.(pct, `Converting page ${i} of ${numPages} to true grayscale...`);
 
       const page = await pdfDoc.getPage(i);
       const origVp = page.getViewport({ scale: 1.0 });
-
-      // Crisp rendering at scale up to 1.75x (bounded to 2000px max dimension for memory safety)
       const maxDim = Math.max(origVp.width, origVp.height);
-      const scale = Math.min(1.75, Math.max(1.0, 2000 / Math.max(1, maxDim)));
+      const scale = Math.min(1.85, Math.max(1.0, 2000 / Math.max(1, maxDim)));
       const renderVp = page.getViewport({ scale });
 
       const w = Math.max(1, Math.floor(renderVp.width));
       const h = Math.max(1, Math.floor(renderVp.height));
 
-      if (!canvas) canvas = document.createElement('canvas');
-      canvas.width = w;
-      canvas.height = h;
-
-      const ctx = canvas.getContext('2d', { willReadFrequently: true });
-      if (!ctx) {
+      let bitmap: ImageBitmap;
+      if (typeof OffscreenCanvas !== 'undefined') {
+        const offscreen = new OffscreenCanvas(w, h);
+        const ctx = offscreen.getContext('2d', { alpha: false });
+        if (!ctx) {
+          page.cleanup();
+          throw new Error('OffscreenCanvas 2D context unavailable');
+        }
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(0, 0, w, h);
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        await page.render({ canvas: null, canvasContext: ctx, viewport: renderVp, intent: 'display', background: '#ffffff' } as any).promise;
         page.cleanup();
-        throw new Error('Canvas 2D context unavailable');
+        bitmap = offscreen.transferToImageBitmap();
+      } else {
+        if (!reusableCanvas) reusableCanvas = document.createElement('canvas');
+        reusableCanvas.width = w;
+        reusableCanvas.height = h;
+        const ctx = reusableCanvas.getContext('2d', { alpha: false });
+        if (!ctx) {
+          page.cleanup();
+          throw new Error('Canvas 2D context unavailable');
+        }
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(0, 0, w, h);
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        await page.render({ canvas: reusableCanvas, canvasContext: ctx, viewport: renderVp, intent: 'display', background: '#ffffff' } as any).promise;
+        page.cleanup();
+        bitmap = await createImageBitmap(reusableCanvas);
       }
 
-      ctx.fillStyle = '#ffffff';
-      ctx.fillRect(0, 0, w, h);
-
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      const renderTask = page.render({ canvasContext: ctx, canvas, viewport: renderVp, intent: 'display' } as any);
-      await renderTask.promise;
-      page.cleanup();
-
-      // True pixel luminance grayscale conversion (Rec. 709)
-      const imgData = ctx.getImageData(0, 0, w, h);
-      const data = imgData.data;
-      const len = data.length;
-      for (let j = 0; j < len; j += 4) {
-        const gray = (0.2126 * data[j] + 0.7152 * data[j + 1] + 0.0722 * data[j + 2]) | 0;
-        data[j] = gray;
-        data[j + 1] = gray;
-        data[j + 2] = gray;
-      }
-      ctx.putImageData(imgData, 0, 0);
-
-      const jpegBlob = await new Promise<Blob>((resolve, reject) => {
-        canvas!.toBlob(
-          (b) => {
-            if (b) resolve(b);
-            else reject(new Error('Grayscale canvas export failed'));
-          },
-          'image/jpeg',
-          0.92
-        );
+      const encoded = await workerBridge.encodeImageBitmap(bitmap, {
+        width: w,
+        height: h,
+        quality: 0.91,
+        mimeType: 'image/jpeg',
+        grayscale: true,
+        signal: options.signal,
       });
 
-      const jpegBytes = new Uint8Array(await jpegBlob.arrayBuffer());
-      const embedded = await newPdfDoc.embedJpg(jpegBytes);
+      const embedded = await newPdfDoc.embedJpg(new Uint8Array(encoded.buffer));
       const newPage = newPdfDoc.addPage([origVp.width, origVp.height]);
       newPage.drawImage(embedded, {
         x: 0,
@@ -1109,23 +1651,33 @@ export async function grayscalePDF(
         width: origVp.width,
         height: origVp.height,
       });
+
+      await yieldToMain();
     }
 
-    options.onProgress?.(95, 'Finalizing grayscale PDF document...');
+    options.onProgress?.(96, 'Finalizing grayscale PDF document...');
     const finalBytes = await newPdfDoc.save({ useObjectStreams: true });
-    return new Blob([finalBytes as unknown as BlobPart], { type: 'application/pdf' });
+    return new Blob([new Uint8Array(finalBytes) as unknown as BlobPart], { type: 'application/pdf' });
   } finally {
+    notifyProcessingActivity(false);
+    workerBridge.terminate();
     if (pdfDoc) {
-      try {
-        await pdfDoc.destroy();
-      } catch (e) {
-        console.warn('PDFDoc destroy fallback:', e);
-      }
+      await destroyPdfDocument(pdfDoc);
     }
   }
 }
 
-// 15. LOCK FILE WITH AES-256-GCM PASSWORD ENCRYPTION
+// 15. LOCK PDF WITH STANDARD PDF PASSWORD OR FILEFORGE AES-256-GCM VAULT
+export async function lockPDFStandard(
+  file: File,
+  password: string,
+  options: { allowPrint?: boolean; allowCopy?: boolean } = {}
+): Promise<Blob> {
+  const buffer = await file.arrayBuffer();
+  const encrypted = await encryptPdfStandard(buffer, password, options);
+  return new Blob([new Uint8Array(encrypted) as unknown as BlobPart], { type: 'application/pdf' });
+}
+
 export async function lockFileWithPassword(file: File, password: string): Promise<Blob> {
   const buffer = await file.arrayBuffer();
   const salt = crypto.getRandomValues(new Uint8Array(16));
@@ -1177,7 +1729,7 @@ export async function unlockFileWithPassword(file: File, password: string): Prom
   const buffer = await file.arrayBuffer();
   const bytes = new Uint8Array(buffer);
 
-  if (bytes[0] === 0x46 && bytes[1] === 0x4f && bytes[2] === 0x52 && bytes[3] === 0x47) {
+  if (bytes.length >= 32 && bytes[0] === 0x46 && bytes[1] === 0x4f && bytes[2] === 0x52 && bytes[3] === 0x47) {
     const salt = bytes.slice(4, 20);
     const iv = bytes.slice(20, 32);
     const ciphertext = bytes.slice(32);
@@ -1215,7 +1767,7 @@ export async function unlockFileWithPassword(file: File, password: string): Prom
       throw new Error('Incorrect password. Could not decrypt the file.');
     }
   } else {
-    return unlockPDF(file);
+    return unlockPDF(file, password);
   }
 }
 
@@ -1225,7 +1777,8 @@ export async function pdfToImages(
   format: 'image/png' | 'image/jpeg' = 'image/png',
   scale: number = 2,
   onProgress?: (percent: number, message: string) => void,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  transparentPng: boolean = false
 ): Promise<{
   zipBlob: Blob;
   images: { pageNum: number; blob: Blob; url: string; name: string }[];
@@ -1235,21 +1788,13 @@ export async function pdfToImages(
   signal?.throwIfAborted();
 
   onProgress?.(10, 'Loading PDF document for image export...');
-  const pdfjs = await import('pdfjs-dist/build/pdf.mjs');
-  if (!pdfjs.GlobalWorkerOptions.workerSrc) {
-    if (typeof window !== 'undefined') {
-      pdfjs.GlobalWorkerOptions.workerSrc = `${window.location.origin}/pdf.worker.min.mjs`;
-    } else {
-      pdfjs.GlobalWorkerOptions.workerSrc = `https://cdn.jsdelivr.net/npm/pdfjs-dist@${pdfjs.version}/build/pdf.worker.min.mjs`;
-    }
-  }
-
-  const loadingTask = pdfjs.getDocument({ data: new Uint8Array(arrayBuffer) });
+  notifyProcessingActivity(true);
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   let pdfDoc: any = null;
 
   try {
-    pdfDoc = await loadingTask.promise;
+    const opened = await openPdfDocument(arrayBuffer);
+    pdfDoc = opened.doc;
     signal?.throwIfAborted();
     const numPages = pdfDoc.numPages;
 
@@ -1258,8 +1803,8 @@ export async function pdfToImages(
     const baseName = file.name.replace(/\.[^/.]+$/, '');
     const ext = format === 'image/jpeg' ? 'jpg' : 'png';
 
-    // Single reusable canvas across all iterations to prevent memory thrashing
     const canvas = document.createElement('canvas');
+    const MAX_EXPORT_DIM = 4096;
 
     for (let i = 1; i <= numPages; i++) {
       signal?.throwIfAborted();
@@ -1267,24 +1812,34 @@ export async function pdfToImages(
       onProgress?.(pct, `Exporting page ${i} of ${numPages} as ${ext.toUpperCase()}...`);
 
       const page = await pdfDoc.getPage(i);
-      const viewport = page.getViewport({ scale });
+      const baseVp = page.getViewport({ scale: 1.0 });
+      const maxDim = Math.max(baseVp.width, baseVp.height);
+      const safeScale = Math.min(scale, MAX_EXPORT_DIM / Math.max(1, maxDim));
+      const viewport = page.getViewport({ scale: safeScale });
 
       canvas.width = Math.max(1, Math.floor(viewport.width));
       canvas.height = Math.max(1, Math.floor(viewport.height));
+      const useAlpha = format === 'image/png' && transparentPng;
       const ctx = canvas.getContext('2d');
       if (!ctx) {
         page.cleanup();
         continue;
       }
 
-      if (format === 'image/jpeg') {
+      if (useAlpha) {
+        ctx.clearRect(0, 0, canvas.width, canvas.height);
+      } else {
         ctx.fillStyle = '#ffffff';
         ctx.fillRect(0, 0, canvas.width, canvas.height);
       }
 
+      await page.render({
+        canvas,
+        canvasContext: ctx,
+        viewport,
+        background: useAlpha ? 'rgba(0,0,0,0)' : '#ffffff',
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      const renderTask = page.render({ canvasContext: ctx, canvas, viewport } as any);
-      await renderTask.promise;
+      } as any).promise;
       page.cleanup();
 
       const blob = await new Promise<Blob>((resolve, reject) => {
@@ -1294,7 +1849,7 @@ export async function pdfToImages(
             else reject(new Error('Canvas export failed'));
           },
           format,
-          0.92
+          0.93
         );
       });
 
@@ -1303,8 +1858,8 @@ export async function pdfToImages(
       images.push({ pageNum: i, blob, url, name: pageFileName });
 
       const imgBuffer = await blob.arrayBuffer();
-      // Store already-compressed images directly without redundant DEFLATE compression
       zip.file(pageFileName, imgBuffer, { compression: 'STORE' });
+      await yieldToMain();
     }
 
     onProgress?.(95, 'Packaging images into ZIP archive...');
@@ -1314,12 +1869,9 @@ export async function pdfToImages(
     });
     return { zipBlob, images };
   } finally {
+    notifyProcessingActivity(false);
     if (pdfDoc) {
-      try {
-        await pdfDoc.destroy();
-      } catch (e) {
-        console.warn('PDFDoc destroy fallback:', e);
-      }
+      await destroyPdfDocument(pdfDoc);
     }
   }
 }

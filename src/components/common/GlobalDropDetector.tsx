@@ -1,10 +1,11 @@
 'use client';
 
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { useRouter } from 'next/navigation';
 import { UploadCloud, X, ArrowRight, Sparkles, FileText } from 'lucide-react';
 import { TOOLS, ToolDefinition } from '@/lib/tools-registry';
 import { IconRenderer } from '@/components/common/IconRenderer';
+import { setPendingFiles } from '@/lib/pending-file-store';
 
 export const GlobalDropDetector: React.FC = () => {
   const router = useRouter();
@@ -12,6 +13,7 @@ export const GlobalDropDetector: React.FC = () => {
   const [detectedFile, setDetectedFile] = useState<{ name: string; size: number; ext: string } | null>(null);
   const [suggestedTools, setSuggestedTools] = useState<ToolDefinition[]>([]);
   const [showModal, setShowModal] = useState(false);
+  const droppedFilesRef = useRef<File[]>([]);
 
   useEffect(() => {
     let dragCounter = 0;
@@ -44,7 +46,10 @@ export const GlobalDropDetector: React.FC = () => {
 
       if (!e.dataTransfer || !e.dataTransfer.files || e.dataTransfer.files.length === 0) return;
 
-      const file = e.dataTransfer.files[0];
+      const droppedList = Array.from(e.dataTransfer.files);
+      droppedFilesRef.current = droppedList;
+
+      const file = droppedList[0];
       const name = file.name;
       const ext = name.split('.').pop()?.toLowerCase() || '';
 
@@ -60,21 +65,29 @@ export const GlobalDropDetector: React.FC = () => {
       if (ext === 'pdf') {
         matches.push(
           ...TOOLS.filter((t) =>
-            ['merge-pdf', 'split-pdf', 'compress-pdf', 'lock-pdf', 'rotate-pdf', 'pdf-to-images'].includes(t.slug)
+            ['compress-pdf', 'merge-pdf', 'split-pdf', 'lock-pdf', 'pdf-to-images', 'fraud-detector'].includes(t.slug)
           )
         );
       } else if (['jpg', 'jpeg', 'png', 'webp', 'svg', 'bmp', 'gif'].includes(ext)) {
         matches.push(
           ...TOOLS.filter((t) =>
-            ['compress-image', 'images-to-pdf', 'convert-image', 'resize-image', 'scan-to-pdf', 'crop-image'].includes(t.slug)
+            ['compress-image', 'images-to-pdf', 'convert-image', 'resize-image', 'scan-to-pdf', 'ocr-extract-text'].includes(t.slug)
           )
         );
       } else if (['doc', 'docx'].includes(ext)) {
         matches.push(...TOOLS.filter((t) => ['word-to-pdf', 'file-inspector'].includes(t.slug)));
       } else if (['ppt', 'pptx'].includes(ext)) {
         matches.push(...TOOLS.filter((t) => ['ppt-to-pdf', 'file-inspector'].includes(t.slug)));
-      } else if (['xls', 'xlsx', 'csv'].includes(ext)) {
-        matches.push(...TOOLS.filter((t) => ['excel-to-pdf', 'excel-to-csv', 'csv-to-excel'].includes(t.slug)));
+      } else if (['xls', 'xlsx'].includes(ext)) {
+        matches.push(...TOOLS.filter((t) => ['excel-to-pdf', 'excel-to-csv', 'file-inspector'].includes(t.slug)));
+      } else if (ext === 'csv') {
+        matches.push(...TOOLS.filter((t) => ['csv-to-excel', 'json-to-csv', 'excel-to-pdf'].includes(t.slug)));
+      } else if (ext === 'json') {
+        matches.push(...TOOLS.filter((t) => ['json-to-csv', 'text-diff', 'file-inspector'].includes(t.slug)));
+      } else if (ext === 'md' || ext === 'markdown') {
+        matches.push(...TOOLS.filter((t) => ['markdown-to-pdf', 'text-to-pdf', 'text-diff'].includes(t.slug)));
+      } else if (ext === 'txt' || ext === 'log') {
+        matches.push(...TOOLS.filter((t) => ['text-to-pdf', 'text-diff', 'markdown-to-pdf'].includes(t.slug)));
       } else if (['zip', 'rar', '7z', 'tar', 'gz'].includes(ext)) {
         matches.push(...TOOLS.filter((t) => ['unzip-files', 'compress-files'].includes(t.slug)));
       } else {
@@ -105,6 +118,9 @@ export const GlobalDropDetector: React.FC = () => {
   };
 
   const handleSelectTool = (slug: string) => {
+    if (droppedFilesRef.current.length > 0) {
+      setPendingFiles(droppedFilesRef.current);
+    }
     setShowModal(false);
     router.push(`/tools/${slug}`);
   };

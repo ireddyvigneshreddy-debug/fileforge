@@ -1,7 +1,7 @@
 /**
  * Dedicated Web Worker & OffscreenCanvas client-side compression pipeline.
- * Offloads heavy canvas rendering, pixel quantization, and JPEG/WebP encoding
- * off the main UI thread so the browser remains 100% fluid and responsive.
+ * Offloads heavy canvas rendering, optional grayscale conversion, and JPEG/WebP encoding
+ * off the main UI thread, with automatic handshake verification and seamless main-thread fallback.
  */
 
 export interface EncodeTaskOptions {
@@ -9,6 +9,7 @@ export interface EncodeTaskOptions {
   height: number;
   quality: number;
   mimeType?: string;
+  grayscale?: boolean;
   signal?: AbortSignal;
 }
 
@@ -19,15 +20,25 @@ export interface EncodeTaskResult {
 
 // Inline worker script source (avoids bundler asset resolution and CORS issues)
 const WORKER_SCRIPT = `
+(function init() {
+  try {
+    var testCanvas = typeof OffscreenCanvas !== 'undefined' ? new OffscreenCanvas(1, 1) : null;
+    var testCtx = testCanvas ? testCanvas.getContext('2d') : null;
+    self.postMessage({ type: 'ready', ok: Boolean(testCtx) });
+  } catch (e) {
+    self.postMessage({ type: 'ready', ok: false });
+  }
+})();
+
 self.onmessage = async (e) => {
-  const { id, type, bitmap, width, height, quality, mimeType } = e.data;
+  const { id, type, bitmap, width, height, quality, mimeType, grayscale } = e.data;
   if (type === 'encode-bitmap') {
     try {
       if (typeof OffscreenCanvas === 'undefined') {
         throw new Error('OffscreenCanvas is not supported in this worker environment.');
       }
       const canvas = new OffscreenCanvas(width, height);
-      const ctx = canvas.getContext('2d', { alpha: false });
+      const ctx = canvas.getContext('2d', { alpha: false, willReadFrequently: Boolean(grayscale) });
       if (!ctx) {
         throw new Error('Failed to acquire OffscreenCanvas 2D context');
       }
@@ -36,9 +47,20 @@ self.onmessage = async (e) => {
       ctx.fillRect(0, 0, width, height);
       ctx.drawImage(bitmap, 0, 0, width, height);
 
-      // Close bitmap immediately to release GPU/RAM memory
       if (bitmap && typeof bitmap.close === 'function') {
         bitmap.close();
+      }
+
+      if (grayscale) {
+        const imgData = ctx.getImageData(0, 0, width, height);
+        const data = imgData.data;
+        for (let i = 0; i < data.length; i += 4) {
+          const gray = (0.2126 * data[i] + 0.7152 * data[i + 1] + 0.0722 * data[i + 2]) | 0;
+          data[i] = gray;
+          data[i + 1] = gray;
+          data[i + 2] = gray;
+        }
+        ctx.putImageData(imgData, 0, 0);
       }
 
       const blob = await canvas.convertToBlob({
@@ -75,15 +97,22 @@ export class CompressionWorkerBridge {
     }
   >();
   private fallbackCanvas: HTMLCanvasElement | null = null;
-  private supportsWorker = false;
+  private workerReady = false;
+  private readyPromise: Promise<boolean>;
+  private resolveReady: ((ok: boolean) => void) | null = null;
 
   constructor() {
+    this.readyPromise = new Promise<boolean>((resolve) => {
+      this.resolveReady = resolve;
+    });
     this.initWorker();
   }
 
   private initWorker() {
     if (typeof window === 'undefined' || typeof Worker === 'undefined' || typeof OffscreenCanvas === 'undefined') {
-      this.supportsWorker = false;
+      this.workerReady = false;
+      this.resolveReady?.(false);
+      this.resolveReady = null;
       return;
     }
 
@@ -92,8 +121,29 @@ export class CompressionWorkerBridge {
       this.blobUrl = URL.createObjectURL(blob);
       const w = new Worker(this.blobUrl);
 
+      const readyTimeout = setTimeout(() => {
+        if (this.resolveReady) {
+          this.workerReady = false;
+          this.resolveReady(false);
+          this.resolveReady = null;
+        }
+      }, 600);
+
       w.onmessage = (e: MessageEvent) => {
-        const { id, success, buffer, size, error } = e.data;
+        const data = e.data;
+        if (data?.type === 'ready') {
+          clearTimeout(readyTimeout);
+          this.workerReady = Boolean(data.ok);
+          this.resolveReady?.(this.workerReady);
+          this.resolveReady = null;
+          if (!this.workerReady) {
+            w.terminate();
+            this.worker = null;
+          }
+          return;
+        }
+
+        const { id, success, buffer, size, error } = data;
         const task = this.pendingTasks.get(id);
         if (!task) return;
         this.pendingTasks.delete(id);
@@ -107,42 +157,51 @@ export class CompressionWorkerBridge {
       };
 
       w.onerror = (e: ErrorEvent) => {
-        console.warn('Compression worker error, falling back to main-thread processing:', e);
-        this.supportsWorker = false;
-        // Reject all pending tasks with fallback
+        clearTimeout(readyTimeout);
+        console.warn('Compression worker error, switching to main-thread fallback:', e?.message || e);
+        this.workerReady = false;
+        this.resolveReady?.(false);
+        this.resolveReady = null;
+        this.worker = null;
         for (const [id, task] of this.pendingTasks.entries()) {
           this.pendingTasks.delete(id);
           task.cleanup?.();
-          task.reject(new Error('Compression worker crashed'));
+          task.reject(new Error('Worker encoding interrupted'));
         }
       };
 
       this.worker = w;
-      this.supportsWorker = true;
     } catch (err) {
       console.warn('Unable to initialize compression worker, falling back to main-thread execution:', err);
-      this.supportsWorker = false;
+      this.workerReady = false;
+      this.resolveReady?.(false);
+      this.resolveReady = null;
     }
   }
 
   /**
    * Encodes an ImageBitmap into JPEG/WebP bytes.
-   * Runs in the Web Worker when available, or executes synchronously on the main thread via OffscreenCanvas / HTMLCanvasElement.
+   * Runs in the Web Worker when verified ready, or falls back cleanly to main-thread canvas.
    */
   async encodeImageBitmap(
     bitmap: ImageBitmap,
     options: EncodeTaskOptions
   ): Promise<EncodeTaskResult> {
-    const { width, height, quality, mimeType = 'image/jpeg', signal } = options;
+    const { width, height, quality, mimeType = 'image/jpeg', grayscale = false, signal } = options;
 
     if (signal?.aborted) {
       if (typeof bitmap.close === 'function') bitmap.close();
       throw new DOMException('Operation aborted', 'AbortError');
     }
 
-    // Attempt Web Worker offloading
+    const isReady = await this.readyPromise;
+    if (signal?.aborted) {
+      if (typeof bitmap.close === 'function') bitmap.close();
+      throw new DOMException('Operation aborted', 'AbortError');
+    }
+
     const activeWorker = this.worker;
-    if (this.supportsWorker && activeWorker) {
+    if (isReady && this.workerReady && activeWorker) {
       return new Promise<EncodeTaskResult>((resolve, reject) => {
         const id = this.nextTaskId++;
 
@@ -166,7 +225,6 @@ export class CompressionWorkerBridge {
         this.pendingTasks.set(id, { resolve, reject, cleanup });
 
         try {
-          // Transfer ImageBitmap ownership to worker with 0-copy
           activeWorker.postMessage(
             {
               id,
@@ -176,22 +234,21 @@ export class CompressionWorkerBridge {
               height,
               quality,
               mimeType,
+              grayscale,
             },
             [bitmap]
           );
-        } catch (postErr) {
+        } catch {
           this.pendingTasks.delete(id);
           cleanup();
-          // If transfer failed, fallback to main thread
-          this.fallbackEncode(bitmap, width, height, quality, mimeType)
+          this.fallbackEncode(bitmap, width, height, quality, mimeType, grayscale)
             .then(resolve)
             .catch(reject);
         }
       });
     }
 
-    // Fallback path on main thread (clean and non-leaking)
-    return this.fallbackEncode(bitmap, width, height, quality, mimeType);
+    return this.fallbackEncode(bitmap, width, height, quality, mimeType, grayscale);
   }
 
   private async fallbackEncode(
@@ -199,24 +256,36 @@ export class CompressionWorkerBridge {
     width: number,
     height: number,
     quality: number,
-    mimeType: string
+    mimeType: string,
+    grayscale: boolean
   ): Promise<EncodeTaskResult> {
     try {
-      // 1. If main thread supports OffscreenCanvas
+      const applyGray = (ctx: CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D) => {
+        const imgData = ctx.getImageData(0, 0, width, height);
+        const data = imgData.data;
+        for (let i = 0; i < data.length; i += 4) {
+          const gray = (0.2126 * data[i] + 0.7152 * data[i + 1] + 0.0722 * data[i + 2]) | 0;
+          data[i] = gray;
+          data[i + 1] = gray;
+          data[i + 2] = gray;
+        }
+        ctx.putImageData(imgData, 0, 0);
+      };
+
       if (typeof OffscreenCanvas !== 'undefined') {
         const offCanvas = new OffscreenCanvas(width, height);
-        const ctx = offCanvas.getContext('2d', { alpha: false });
+        const ctx = offCanvas.getContext('2d', { alpha: false, willReadFrequently: grayscale });
         if (ctx) {
           ctx.fillStyle = '#ffffff';
           ctx.fillRect(0, 0, width, height);
           ctx.drawImage(bitmap, 0, 0, width, height);
+          if (grayscale) applyGray(ctx);
           const blob = await offCanvas.convertToBlob({ type: mimeType, quality });
           const buffer = await blob.arrayBuffer();
           return { buffer, size: blob.size };
         }
       }
 
-      // 2. Fallback to reusable DOM Canvas
       if (typeof document !== 'undefined') {
         if (!this.fallbackCanvas) {
           this.fallbackCanvas = document.createElement('canvas');
@@ -224,12 +293,13 @@ export class CompressionWorkerBridge {
         const canvas = this.fallbackCanvas;
         canvas.width = width;
         canvas.height = height;
-        const ctx = canvas.getContext('2d', { alpha: false });
+        const ctx = canvas.getContext('2d', { alpha: false, willReadFrequently: grayscale });
         if (!ctx) throw new Error('Canvas 2D context unavailable');
 
         ctx.fillStyle = '#ffffff';
         ctx.fillRect(0, 0, width, height);
         ctx.drawImage(bitmap, 0, 0, width, height);
+        if (grayscale) applyGray(ctx);
 
         const blob = await new Promise<Blob>((resolve, reject) => {
           canvas.toBlob(
@@ -266,6 +336,9 @@ export class CompressionWorkerBridge {
       URL.revokeObjectURL(this.blobUrl);
       this.blobUrl = null;
     }
+    this.workerReady = false;
+    this.resolveReady?.(false);
+    this.resolveReady = null;
     for (const [, task] of this.pendingTasks.entries()) {
       task.cleanup?.();
       task.reject(new DOMException('Operation aborted', 'AbortError'));

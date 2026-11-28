@@ -1,48 +1,61 @@
 'use client';
 
-import React, { useState, useRef } from 'react';
+import React, { useState, useRef, useEffect } from 'react';
 import {
   Scan,
   Copy,
   Check,
   Download,
-  UploadCloud,
-  FileText,
   ShieldCheck,
   RotateCcw,
-  Sparkles,
   Search,
+  AlertCircle,
+  X,
 } from 'lucide-react';
 import { runClientSideOCR, OCRResult } from '@/lib/ocr-engine';
+import { consumePendingFiles } from '@/lib/pending-file-store';
+
+const OCR_LANGUAGES = [
+  { code: 'eng', label: 'English (eng)' },
+  { code: 'spa', label: 'Spanish (spa)' },
+  { code: 'fra', label: 'French (fra)' },
+  { code: 'deu', label: 'German (deu)' },
+  { code: 'ita', label: 'Italian (ita)' },
+  { code: 'por', label: 'Portuguese (por)' },
+  { code: 'hin', label: 'Hindi (hin)' },
+];
 
 export const ClientSideOCRScanner: React.FC = () => {
   const [file, setFile] = useState<File | null>(null);
-  const [imagePreview, setImagePreview] = useState<string | null>(null);
+  const [language, setLanguage] = useState<string>('eng');
+  const [preferEmbedded, setPreferEmbedded] = useState<boolean>(true);
   const [isProcessing, setIsProcessing] = useState(false);
   const [progress, setProgress] = useState(0);
   const [statusMsg, setStatusMsg] = useState('');
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [result, setResult] = useState<OCRResult | null>(null);
   const [copied, setCopied] = useState(false);
   const [searchFilter, setSearchFilter] = useState('');
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const abortRef = useRef<AbortController | null>(null);
 
-  const handleFileSelect = async (selectedFile: File) => {
+  const handleFileSelect = React.useCallback(async (selectedFile: File, langOverride?: string, embeddedOverride?: boolean) => {
+    if (abortRef.current) abortRef.current.abort();
+    const controller = new AbortController();
+    abortRef.current = controller;
+
     setFile(selectedFile);
     setResult(null);
-
-    if (selectedFile.type.startsWith('image/')) {
-      const url = URL.createObjectURL(selectedFile);
-      setImagePreview(url);
-    } else {
-      setImagePreview(null);
-    }
-
+    setErrorMsg(null);
     setIsProcessing(true);
-    setProgress(10);
+    setProgress(8);
     setStatusMsg('Initializing Tesseract OCR Neural Worker...');
 
     try {
       const ocrRes = await runClientSideOCR(selectedFile, {
+        language: langOverride ?? language,
+        preferEmbeddedPdfText: embeddedOverride ?? preferEmbedded,
+        signal: controller.signal,
         onProgress: (pct, msg) => {
           setProgress(pct);
           setStatusMsg(msg);
@@ -50,11 +63,35 @@ export const ClientSideOCRScanner: React.FC = () => {
       });
       setResult(ocrRes);
     } catch (err: unknown) {
+      if ((err instanceof DOMException && err.name === 'AbortError') || controller.signal.aborted) {
+        return;
+      }
       const e = err as Error;
-      alert(`OCR Extraction Failed: ${e.message}`);
+      setErrorMsg(e.message || 'OCR extraction failed. Ensure the file is a valid image or PDF.');
     } finally {
       setIsProcessing(false);
+      abortRef.current = null;
     }
+  }, [language, preferEmbedded]);
+
+  useEffect(() => {
+    const pending = consumePendingFiles(1);
+    if (pending.length > 0) {
+      void handleFileSelect(pending[0]);
+    }
+    return () => {
+      if (abortRef.current) abortRef.current.abort();
+    };
+  }, [handleFileSelect]);
+
+  const handleCancel = () => {
+    if (abortRef.current) {
+      abortRef.current.abort();
+      abortRef.current = null;
+    }
+    setIsProcessing(false);
+    setProgress(0);
+    setStatusMsg('');
   };
 
   const copyText = () => {
@@ -77,17 +114,59 @@ export const ClientSideOCRScanner: React.FC = () => {
 
   return (
     <div className="max-w-4xl mx-auto space-y-6">
-      {/* Header */}
       <div className="text-center space-y-2">
         <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-cyan-500/10 border border-cyan-500/20 text-cyan-400 text-xs font-semibold">
           <Scan className="w-3.5 h-3.5" />
-          <span>WASM Neural OCR</span>
+          <span>WASM Neural OCR • Multi-Page PDFs &amp; Images</span>
         </div>
         <h2 className="text-2xl sm:text-3xl font-black text-white">Client-Side Optical Character Recognition</h2>
         <p className="text-xs sm:text-sm text-slate-400 max-w-lg mx-auto">
-          Extract selectable text, words, and tables from receipts, scanned documents, and photos directly in your browser.
+          Extract selectable text from multi-page scanned PDFs, receipts, and photos directly in your browser.
         </p>
       </div>
+
+      {/* Inline Error Banner */}
+      {errorMsg && (
+        <div className="p-4 rounded-2xl bg-rose-500/10 border border-rose-500/30 text-rose-300 text-xs flex items-start gap-3">
+          <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-rose-400" />
+          <div className="flex-1">
+            <div className="font-bold text-rose-200">OCR Extraction Error</div>
+            <div className="mt-0.5">{errorMsg}</div>
+          </div>
+          <button type="button" onClick={() => setErrorMsg(null)} className="text-rose-300 hover:text-white">
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+      )}
+
+      {/* OCR Options Bar */}
+      {!isProcessing && !result && (
+        <div className="p-4 rounded-2xl bg-slate-900/70 border border-white/10 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs">
+          <div className="flex items-center gap-2">
+            <label className="text-slate-300 font-semibold">OCR Language:</label>
+            <select
+              value={language}
+              onChange={(e) => setLanguage(e.target.value)}
+              className="bg-slate-950 px-3 py-1.5 rounded-xl border border-white/15 text-xs text-white"
+            >
+              {OCR_LANGUAGES.map((l) => (
+                <option key={l.code} value={l.code}>
+                  {l.label}
+                </option>
+              ))}
+            </select>
+          </div>
+          <label className="flex items-center gap-2 text-slate-300 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={preferEmbedded}
+              onChange={(e) => setPreferEmbedded(e.target.checked)}
+              className="rounded text-cyan-500"
+            />
+            <span>Fast-extract embedded PDF text when available</span>
+          </label>
+        </div>
+      )}
 
       {/* Upload Dropzone */}
       {!result && !isProcessing && (
@@ -101,7 +180,8 @@ export const ClientSideOCRScanner: React.FC = () => {
             accept="image/*,.pdf,application/pdf"
             onChange={(e) => {
               const f = e.target.files?.[0];
-              if (f) handleFileSelect(f);
+              if (f) void handleFileSelect(f);
+              e.target.value = '';
             }}
             className="hidden"
           />
@@ -111,8 +191,8 @@ export const ClientSideOCRScanner: React.FC = () => {
           </div>
 
           <div>
-            <h3 className="text-base font-bold text-white">Drop scanned document, receipt, or photo here</h3>
-            <p className="text-xs text-slate-400 mt-1">Supports PNG, JPG, WebP, Scanned PDFs, and Camera Photos</p>
+            <h3 className="text-base font-bold text-white">Drop scanned PDF, receipt, or photo here</h3>
+            <p className="text-xs text-slate-400 mt-1">Supports Multi-Page PDFs, PNG, JPG, WebP, and Camera Photos</p>
           </div>
 
           <div className="inline-flex items-center gap-2 px-3 py-1.5 rounded-full bg-emerald-500/10 border border-emerald-500/20 text-emerald-400 text-[11px] font-medium">
@@ -130,7 +210,9 @@ export const ClientSideOCRScanner: React.FC = () => {
           </div>
           <div>
             <h3 className="text-base font-bold text-white">{statusMsg}</h3>
-            <p className="text-xs text-slate-400 mt-1">Processing optical character recognition entirely in your browser RAM...</p>
+            <p className="text-xs text-slate-400 mt-1">
+              {file?.name} • Processing entirely in your browser RAM...
+            </p>
           </div>
 
           <div className="max-w-md mx-auto space-y-2 pt-2">
@@ -145,13 +227,20 @@ export const ClientSideOCRScanner: React.FC = () => {
               />
             </div>
           </div>
+
+          <button
+            type="button"
+            onClick={handleCancel}
+            className="px-4 py-1.5 rounded-xl bg-white/5 hover:bg-rose-500/15 border border-white/10 text-xs text-slate-300 hover:text-rose-300 transition cursor-pointer"
+          >
+            Cancel Scan
+          </button>
         </div>
       )}
 
       {/* OCR Result View */}
       {result && (
         <div className="space-y-4">
-          {/* Telemetry Bar */}
           <div className="p-4 rounded-2xl bg-slate-900/80 border border-white/10 flex flex-wrap items-center justify-between gap-3 shadow-lg">
             <div className="flex items-center gap-3">
               <div className="w-10 h-10 rounded-xl bg-emerald-500/20 text-emerald-400 flex items-center justify-center font-bold text-xs border border-emerald-500/30">
@@ -161,13 +250,13 @@ export const ClientSideOCRScanner: React.FC = () => {
                 <h3 className="text-sm font-bold text-white truncate max-w-xs sm:max-w-md">{result.fileName}</h3>
                 <div className="flex items-center gap-3 text-[11px] text-slate-400 mt-0.5">
                   <span className="text-emerald-400 font-semibold">{result.confidence}% Confidence</span>
+                  <span>• {result.pageCount} page{result.pageCount === 1 ? '' : 's'}</span>
                   <span>• {result.wordCount.toLocaleString()} words</span>
                   <span>• {result.lineCount} lines</span>
                 </div>
               </div>
             </div>
 
-            {/* Actions */}
             <div className="flex items-center gap-2">
               <button
                 type="button"
@@ -192,7 +281,7 @@ export const ClientSideOCRScanner: React.FC = () => {
                 onClick={() => {
                   setResult(null);
                   setFile(null);
-                  setImagePreview(null);
+                  setErrorMsg(null);
                 }}
                 className="p-2 rounded-xl bg-white/5 hover:bg-white/10 text-slate-400 hover:text-white transition cursor-pointer"
                 title="Scan another document"
@@ -202,7 +291,6 @@ export const ClientSideOCRScanner: React.FC = () => {
             </div>
           </div>
 
-          {/* Text Editor Container */}
           <div className="rounded-3xl bg-slate-900/90 border border-white/10 p-5 space-y-3 shadow-2xl">
             <div className="flex items-center justify-between text-xs text-slate-400">
               <span className="font-semibold text-white">Extracted Plain Text:</span>
@@ -226,7 +314,7 @@ export const ClientSideOCRScanner: React.FC = () => {
                       .split('\n')
                       .filter((l) => l.toLowerCase().includes(searchFilter.toLowerCase()))
                       .join('\n')
-                  : result.text
+                  : result.text || '(No readable text detected on this page/image)'
               }
               rows={14}
               className="w-full bg-slate-950 p-4 rounded-2xl border border-white/10 font-mono text-xs text-slate-200 leading-relaxed focus:outline-none scrollbar-thin select-all"

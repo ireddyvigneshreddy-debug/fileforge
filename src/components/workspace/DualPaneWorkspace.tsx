@@ -23,6 +23,7 @@ import {
   Trash2,
   ChevronRight,
 } from 'lucide-react';
+import { clearPendingFiles } from '@/lib/pending-file-store';
 import { TOOLS, CATEGORIES, ToolDefinition, ToolCategory } from '@/lib/tools-registry';
 import { BatchPipelineStudio } from '@/components/pipeline/BatchPipelineStudio';
 import { ClientSideOCRScanner } from '@/components/ocr/ClientSideOCRScanner';
@@ -47,12 +48,14 @@ export const DualPaneWorkspace: React.FC<DualPaneWorkspaceProps> = ({
   const [favorites, setFavorites] = useState<string[]>([]);
   const [purgeTimerMinutes, setPurgeTimerMinutes] = useState(60);
 
-  // Auto-switch tab if current URL is one of the flagship studio tools
+  // Auto-switch tab if current URL is one of the flagship studio tools, or return to tool view
   useEffect(() => {
     if (pathname.includes('batch-pipeline')) {
       setActiveTab('pipeline');
     } else if (pathname.includes('ocr-extract-text')) {
       setActiveTab('ocr');
+    } else {
+      setActiveTab('tools');
     }
   }, [pathname]);
 
@@ -97,9 +100,9 @@ export const DualPaneWorkspace: React.FC<DualPaneWorkspaceProps> = ({
 
   const handleWipeNow = () => {
     if (typeof window !== 'undefined') {
-      // Clear memory buffers
       sessionStorage.clear();
-      // Revoke any known object URLs
+      clearPendingFiles();
+      window.dispatchEvent(new CustomEvent('fileforge:wipe-memory'));
     }
   };
 
@@ -137,7 +140,7 @@ export const DualPaneWorkspace: React.FC<DualPaneWorkspaceProps> = ({
               <Search className="w-3.5 h-3.5 absolute left-3 top-1/2 -translate-y-1/2 text-slate-500" />
               <input
                 type="text"
-                placeholder="Filter 48 tools..."
+                placeholder={`Filter ${TOOLS.length} tools...`}
                 value={sidebarFilter}
                 onChange={(e) => setSidebarFilter(e.target.value)}
                 className="w-full bg-slate-900/90 pl-8 pr-3 py-1.5 rounded-xl border border-white/10 text-xs text-white placeholder-slate-500 focus:outline-none focus:border-blue-400"

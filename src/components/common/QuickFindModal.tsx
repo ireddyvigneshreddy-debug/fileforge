@@ -238,7 +238,7 @@ export const QuickFindModal: React.FC<QuickFindModalProps> = ({ isOpen, onClose 
               setQuery(e.target.value);
               setSelectedIndex(0);
             }}
-            placeholder="Search 51 tools with fuzzy match (e.g. ocr, compress, ai chat, lock)..."
+            placeholder={`Search ${TOOLS.length} tools with fuzzy match (e.g. ocr, compress, fraud, lock)...`}
             className="w-full bg-transparent text-sm sm:text-base text-white placeholder-slate-500 focus:outline-none"
           />
           {query && (

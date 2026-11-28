@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { ToolDefinition, ProcessedResult } from '@/types/tools';
 import { DropZone } from '@/components/common/DropZone';
 import { ProcessingState } from '@/components/common/ProcessingState';
@@ -12,6 +12,7 @@ import * as ImageEngine from '@/lib/image-engine';
 import * as DocEngine from '@/lib/document-engine';
 import * as ArchiveEngine from '@/lib/archive-engine';
 import * as CryptoEngine from '@/lib/crypto-engine';
+import { consumePendingFiles } from '@/lib/pending-file-store';
 import { ClientSideOCRScanner } from '@/components/ocr/ClientSideOCRScanner';
 import { BatchPipelineStudio } from '@/components/pipeline/BatchPipelineStudio';
 import { FraudDetectorWorkspace } from '@/components/tools/FraudDetectorWorkspace';
@@ -25,10 +26,64 @@ import {
   Check,
   Zap,
   Sliders,
+  Info,
 } from 'lucide-react';
 
 interface ToolRunnerProps {
   tool: ToolDefinition;
+}
+
+interface DiffLine {
+  type: 'same' | 'add' | 'del';
+  text: string;
+}
+
+function computeLineDiff(textA: string, textB: string): DiffLine[] {
+  const a = textA.split(/\r?\n/);
+  const b = textB.split(/\r?\n/);
+  const n = a.length;
+  const m = b.length;
+
+  // Guard huge inputs against O(N*M) memory blowup
+  if (n * m > 250000) {
+    const out: DiffLine[] = [];
+    const maxLen = Math.max(n, m);
+    for (let i = 0; i < maxLen; i++) {
+      if (i < n && i < m && a[i] === b[i]) out.push({ type: 'same', text: a[i] });
+      else {
+        if (i < n) out.push({ type: 'del', text: a[i] });
+        if (i < m) out.push({ type: 'add', text: b[i] });
+      }
+    }
+    return out;
+  }
+
+  const dp: number[][] = Array.from({ length: n + 1 }, () => new Array(m + 1).fill(0));
+  for (let i = n - 1; i >= 0; i--) {
+    for (let j = m - 1; j >= 0; j--) {
+      dp[i][j] = a[i] === b[j] ? 1 + dp[i + 1][j + 1] : Math.max(dp[i + 1][j], dp[i][j + 1]);
+    }
+  }
+
+  const res: DiffLine[] = [];
+  let i = 0;
+  let j = 0;
+  while (i < n && j < m) {
+    if (a[i] === b[j]) {
+      res.push({ type: 'same', text: a[i] });
+      i++;
+      j++;
+    } else if (dp[i + 1][j] >= dp[i][j + 1]) {
+      res.push({ type: 'del', text: a[i] });
+      i++;
+    } else {
+      res.push({ type: 'add', text: b[j] });
+      j++;
+    }
+  }
+  while (i < n) res.push({ type: 'del', text: a[i++] });
+  while (j < m) res.push({ type: 'add', text: b[j++] });
+  return res;
 }
 
 const StandardToolRunner: React.FC<ToolRunnerProps> = ({ tool }) => {
@@ -42,76 +97,31 @@ const StandardToolRunner: React.FC<ToolRunnerProps> = ({ tool }) => {
   const [paletteColors, setPaletteColors] = useState<ImageEngine.PaletteColor[]>([]);
   const [hashes, setHashes] = useState<{ sha256: string; sha512: string; sha1: string; size: number } | null>(null);
   const [inspection, setInspection] = useState<CryptoEngine.FileInspectionResult | null>(null);
+  const [diffResult, setDiffResult] = useState<DiffLine[] | null>(null);
+  const [convertedDataOutput, setConvertedDataOutput] = useState<string>('');
 
-  // Track all created Object URLs to prevent memory leaks
-  const activeObjectUrlsRef = React.useRef<Set<string>>(new Set());
-  const abortControllerRef = React.useRef<AbortController | null>(null);
+  // PDF/Image/Sheet Live Info
+  const [pdfPageCount, setPdfPageCount] = useState<number | null>(null);
+  const [excelSheets, setExcelSheets] = useState<string[]>([]);
+  const [excelSheetChoice, setExcelSheetChoice] = useState<number | 'all'>(0);
+  const [imageOrigDims, setImageOrigDims] = useState<{ width: number; height: number } | null>(null);
 
-  const registerObjectUrl = React.useCallback((url: string) => {
+  const activeObjectUrlsRef = useRef<Set<string>>(new Set());
+  const abortControllerRef = useRef<AbortController | null>(null);
+
+  const registerObjectUrl = useCallback((url: string) => {
     activeObjectUrlsRef.current.add(url);
     return url;
   }, []);
 
-  const revokeAllObjectUrls = React.useCallback(() => {
+  const revokeAllObjectUrls = useCallback(() => {
     for (const url of activeObjectUrlsRef.current) {
       URL.revokeObjectURL(url);
     }
     activeObjectUrlsRef.current.clear();
   }, []);
 
-  const handleReset = React.useCallback(() => {
-    if (abortControllerRef.current) {
-      abortControllerRef.current.abort();
-      abortControllerRef.current = null;
-    }
-    revokeAllObjectUrls();
-    setStatus('idle');
-    setResult(null);
-    setError(null);
-    setProgress(0);
-    setFiles([]);
-    setPaletteColors([]);
-    setHashes(null);
-    setInspection(null);
-  }, [revokeAllObjectUrls]);
-
-  const handleCancel = React.useCallback(() => {
-    if (abortControllerRef.current) {
-      abortControllerRef.current.abort();
-      abortControllerRef.current = null;
-    }
-    setStatus('idle');
-    setProgress(0);
-    setMessage('');
-  }, []);
-
-  const handleFilesChange = React.useCallback((newFiles: File[]) => {
-    setFiles(newFiles);
-    if (status === 'error' || status === 'done') {
-      setError(null);
-      setResult(null);
-      setStatus('idle');
-      revokeAllObjectUrls();
-    }
-  }, [status, revokeAllObjectUrls]);
-
-  // Clean up object URLs and abort pending tasks on unmount
-  useEffect(() => {
-    return () => {
-      revokeAllObjectUrls();
-      if (abortControllerRef.current) {
-        abortControllerRef.current.abort();
-      }
-    };
-  }, [revokeAllObjectUrls]);
-
-  // Reset state and revoke object URLs when switching tools
-  useEffect(() => {
-    handleReset();
-  }, [tool.id, handleReset]);
-
   // Tool Specific States
-  // PDF
   const [splitMode, setSplitMode] = useState<'range' | 'each_page'>('range');
   const [splitRange, setSplitRange] = useState('1-3');
   const [rotateDeg, setRotateDeg] = useState(90);
@@ -120,21 +130,36 @@ const StandardToolRunner: React.FC<ToolRunnerProps> = ({ tool }) => {
   const [watermarkOpacity, setWatermarkOpacity] = useState(0.25);
   const [watermarkColor, setWatermarkColor] = useState('#888888');
   const [watermarkRotation, setWatermarkRotation] = useState(45);
-  const [pageNumberPos, setPageNumberPos] = useState<'bottom-center' | 'bottom-right' | 'top-right'>('bottom-center');
+  const [watermarkFontSize, setWatermarkFontSize] = useState(48);
+  const [watermarkTiled, setWatermarkTiled] = useState(false);
+
+  const [pageNumberPos, setPageNumberPos] = useState<
+    'bottom-center' | 'bottom-right' | 'bottom-left' | 'top-right' | 'top-center' | 'top-left'
+  >('bottom-center');
   const [pageNumberFormat, setPageNumberFormat] = useState<'Page X of Y' | 'X / Y' | 'X'>('Page X of Y');
+  const [pageNumberStart, setPageNumberStart] = useState<number>(1);
+  const [pageNumberSize, setPageNumberSize] = useState<number>(10);
+
   const [pagesToRemoveStr, setPagesToRemoveStr] = useState('2, 4');
   const [metaTitle, setMetaTitle] = useState('');
   const [metaAuthor, setMetaAuthor] = useState('');
+  const [metaSubject, setMetaSubject] = useState('');
+  const [metaKeywords, setMetaKeywords] = useState('');
+  const [metaWipeAll, setMetaWipeAll] = useState(false);
+
   const [imgPdfSize, setImgPdfSize] = useState<'fit' | 'a4' | 'letter'>('fit');
   const [imgPdfMargin, setImgPdfMargin] = useState<number>(0);
   const [imgPdfOrientation, setImgPdfOrientation] = useState<'portrait' | 'landscape' | 'auto'>('auto');
+  const [scanEnhance, setScanEnhance] = useState<boolean>(false);
+
   const [pdfPassword, setPdfPassword] = useState('');
   const [pdfPasswordConfirm, setPdfPasswordConfirm] = useState('');
+  const [lockMode, setLockMode] = useState<'standard-pdf' | 'vault'>('standard-pdf');
   const [reorderOrderStr, setReorderOrderStr] = useState('1, 2, 3');
   const [reorderRotations, setReorderRotations] = useState<number[]>([]);
   const [reorderPagePlans, setReorderPagePlans] = useState<PDFEngine.ReorderPagePlanItem[]>([]);
 
-  const handleReorderChange = React.useCallback(
+  const handleReorderChange = useCallback(
     (evt: { orderString: string; rotations: number[]; pagePlans?: PDFEngine.ReorderPagePlanItem[] }) => {
       setReorderOrderStr(evt.orderString);
       setReorderRotations(evt.rotations);
@@ -144,21 +169,35 @@ const StandardToolRunner: React.FC<ToolRunnerProps> = ({ tool }) => {
     },
     []
   );
+
   const [pdfToImgFormat, setPdfToImgFormat] = useState<'image/png' | 'image/jpeg'>('image/png');
   const [pdfToImgDpi, setPdfToImgDpi] = useState<number>(2);
-  const [cropAspect, setCropAspect] = useState<'free' | '1:1' | '16:9' | '4:3' | '9:16'>('free');
+  const [pdfToImgTransparent, setPdfToImgTransparent] = useState<boolean>(false);
+
+  const [cropAspect, setCropAspect] = useState<'free' | '1:1' | '16:9' | '4:3' | '9:16'>('1:1');
   const [fileCompressionFormat, setFileCompressionFormat] = useState<'zip' | 'gzip' | 'smart'>('zip');
   const [fileCompressionLevel, setFileCompressionLevel] = useState<number>(9);
 
-  // Target Compression Controls (Guaranteed specific KB with zero-blur clarity calibration)
+  // Target Compression Controls
   const [compressMode, setCompressMode] = useState<'target' | 'quality'>('target');
-  const [targetKb, setTargetKb] = useState<number>(900); // Exact KB target (Default 900 KB)
+  const [targetKb, setTargetKb] = useState<number>(900);
+  const [targetKbInput, setTargetKbInput] = useState<string>('900');
   type TargetPreset = '950kb' | '900kb' | '800kb' | '600kb' | '500kb' | '300kb' | '150kb' | 'custom';
   const [targetPreset, setTargetPreset] = useState<TargetPreset>('900kb');
+  const [compressImgFormat, setCompressImgFormat] = useState<'auto' | 'image/webp' | 'image/jpeg' | 'image/png'>('auto');
+
+  const applyTargetKb = (kb: number, preset: TargetPreset = 'custom') => {
+    const clamped = Math.max(30, Math.min(50000, Math.round(kb || 30)));
+    setTargetKb(clamped);
+    setTargetKbInput(String(clamped));
+    setTargetPreset(preset);
+  };
 
   const getTargetSizeBytes = (): number | undefined => {
     if (compressMode === 'quality') return undefined;
-    return Math.max(30, targetKb) * 1024;
+    const parsed = parseInt(targetKbInput, 10);
+    const effective = Number.isFinite(parsed) && parsed > 0 ? Math.max(30, parsed) : targetKb;
+    return Math.max(30, effective) * 1024;
   };
 
   // Image
@@ -168,19 +207,24 @@ const StandardToolRunner: React.FC<ToolRunnerProps> = ({ tool }) => {
   const [scalePercent, setScalePercent] = useState(50);
   const [resizeWidth, setResizeWidth] = useState(1200);
   const [resizeHeight, setResizeHeight] = useState(800);
+  const [maintainAspect, setMaintainAspect] = useState(true);
   const [flipH, setFlipH] = useState(false);
   const [flipV, setFlipV] = useState(false);
   const [filterType, setFilterType] = useState<'grayscale' | 'sepia' | 'invert' | 'noir'>('grayscale');
   const [blurMode, setBlurMode] = useState<'blur' | 'pixelate'>('blur');
   const [blurIntensity, setBlurIntensity] = useState(12);
-  const [svgScale] = useState(2);
+  const [svgScale, setSvgScale] = useState<number>(2);
   const [base64Output, setBase64Output] = useState('');
 
   // Documents
+  const [textFontFamily, setTextFontFamily] = useState<'Helvetica' | 'Courier' | 'TimesRoman'>('Helvetica');
+  const [textFontSize, setTextFontSize] = useState<number>(10);
+  const [textLineNumbers, setTextLineNumbers] = useState<boolean>(false);
   const [plainTextInput, setPlainTextInput] = useState('Type or paste text here...');
   const [markdownInput, setMarkdownInput] = useState(
-    '# Project Notes\n\nThis is a **clean** markdown document generated with FileForge.\n\n- Zero uploads\n- 100% private\n- Export to PDF'
+    '# Project Notes\n\nThis is a **clean** markdown document generated with FileForge.\n\n- Zero uploads\n- 100% private\n- Export to PDF\n\n```ts\nconst privacy = "100% local";\n```'
   );
+  const [jsonCsvDirection, setJsonCsvDirection] = useState<'json-to-csv' | 'csv-to-json'>('json-to-csv');
   const [jsonInput, setJsonInput] = useState(
     JSON.stringify(
       [
@@ -207,7 +251,151 @@ const StandardToolRunner: React.FC<ToolRunnerProps> = ({ tool }) => {
   const [diffTextA, setDiffTextA] = useState('Hello world\nThis is version 1\nFileForge is fast.');
   const [diffTextB, setDiffTextB] = useState('Hello world!\nThis is version 2 with enhancements\nFileForge is fast and local.');
 
-  // Auto-generate QR preview on settings change
+  const handleReset = useCallback(() => {
+    if (abortControllerRef.current) {
+      abortControllerRef.current.abort();
+      abortControllerRef.current = null;
+    }
+    revokeAllObjectUrls();
+    setStatus('idle');
+    setResult(null);
+    setError(null);
+    setProgress(0);
+    setFiles([]);
+    setPaletteColors([]);
+    setHashes(null);
+    setInspection(null);
+    setDiffResult(null);
+    setConvertedDataOutput('');
+    setBase64Output('');
+    setPdfPageCount(null);
+    setExcelSheets([]);
+    setImageOrigDims(null);
+  }, [revokeAllObjectUrls]);
+
+  const handleCancel = useCallback(() => {
+    if (abortControllerRef.current) {
+      abortControllerRef.current.abort();
+      abortControllerRef.current = null;
+    }
+    setStatus('idle');
+    setProgress(0);
+    setMessage('');
+  }, []);
+
+  // Auto-inspect newly loaded files to populate metadata, page counts, text inputs, sheets, and dimensions
+  const inspectSelectedFiles = useCallback(
+    async (selected: File[]) => {
+      if (selected.length === 0) {
+        setPdfPageCount(null);
+        setExcelSheets([]);
+        setImageOrigDims(null);
+        return;
+      }
+
+      const first = selected[0];
+      if (tool.id === 'pdf-metadata' || tool.id === 'split-pdf' || tool.id === 'remove-pages-pdf') {
+        try {
+          const info = await PDFEngine.getPDFInfo(first);
+          setPdfPageCount(info.pageCount || null);
+          if (tool.id === 'pdf-metadata') {
+            setMetaTitle(info.title);
+            setMetaAuthor(info.author);
+            setMetaSubject(info.subject);
+            setMetaKeywords(info.keywords);
+          } else if (tool.id === 'split-pdf' && info.pageCount > 0) {
+            setSplitRange(info.pageCount >= 3 ? '1-3' : `1-${info.pageCount}`);
+          }
+        } catch {
+          setPdfPageCount(null);
+        }
+      } else if (tool.id === 'text-to-pdf') {
+        const text = await first.text();
+        setPlainTextInput(text);
+      } else if (tool.id === 'markdown-to-pdf') {
+        const text = await first.text();
+        setMarkdownInput(text);
+      } else if (tool.id === 'json-to-csv') {
+        const text = await first.text();
+        setJsonInput(text);
+        if (first.name.toLowerCase().endsWith('.csv') || first.type.includes('csv')) {
+          setJsonCsvDirection('csv-to-json');
+        } else {
+          setJsonCsvDirection('json-to-csv');
+        }
+      } else if (tool.id === 'text-diff') {
+        if (selected[0]) setDiffTextA(await selected[0].text());
+        if (selected[1]) setDiffTextB(await selected[1].text());
+      } else if (tool.id === 'excel-to-csv') {
+        try {
+          const sheets = await DocEngine.getExcelSheetNames(first);
+          setExcelSheets(sheets);
+          setExcelSheetChoice(0);
+        } catch {
+          setExcelSheets([]);
+        }
+      } else if (tool.id === 'resize-image') {
+        try {
+          const src = await ImageEngine.loadImageSource(first);
+          const w = 'naturalWidth' in src ? src.naturalWidth : src.width;
+          const h = 'naturalHeight' in src ? src.naturalHeight : src.height;
+          if ('close' in src && typeof src.close === 'function') src.close();
+          if (w > 0 && h > 0) {
+            setImageOrigDims({ width: w, height: h });
+            setResizeWidth(w);
+            setResizeHeight(h);
+          }
+        } catch {
+          setImageOrigDims(null);
+        }
+      }
+    },
+    [tool.id]
+  );
+
+  const handleFilesChange = useCallback(
+    (newFiles: File[]) => {
+      setFiles(newFiles);
+      if (status === 'error' || status === 'done') {
+        setError(null);
+        setResult(null);
+        setStatus('idle');
+        revokeAllObjectUrls();
+      }
+      void inspectSelectedFiles(newFiles);
+    },
+    [status, revokeAllObjectUrls, inspectSelectedFiles]
+  );
+
+  useEffect(() => {
+    return () => {
+      revokeAllObjectUrls();
+      if (abortControllerRef.current) {
+        abortControllerRef.current.abort();
+      }
+    };
+  }, [revokeAllObjectUrls]);
+
+  // Reset state when switching tools and consume any dropped pending files from homepage/global drop
+  useEffect(() => {
+    handleReset();
+    if (tool.maxFiles > 0) {
+      const pending = consumePendingFiles(tool.maxFiles);
+      if (pending.length > 0) {
+        setFiles(pending);
+        void inspectSelectedFiles(pending);
+      }
+    }
+    if (tool.id === 'lock-pdf' && typeof window !== 'undefined') {
+      const defaultPass = sessionStorage.getItem('fileforge_default_password');
+      if (defaultPass) {
+        setPdfPassword(defaultPass);
+        setPdfPasswordConfirm(defaultPass);
+      }
+    }
+  }, [tool.id, tool.maxFiles, handleReset, inspectSelectedFiles]);
+
+  // Auto-generate QR preview
   useEffect(() => {
     if (tool.id === 'qr-code-studio') {
       CryptoEngine.generateQrCode(qrText || 'https://fileforge.pro', {
@@ -219,7 +407,7 @@ const StandardToolRunner: React.FC<ToolRunnerProps> = ({ tool }) => {
     }
   }, [tool.id, qrText, qrDark, qrLight]);
 
-  // Auto-generate Password on settings change
+  // Auto-generate Password
   useEffect(() => {
     if (tool.id === 'password-generator') {
       const timer = setTimeout(() => {
@@ -252,8 +440,10 @@ const StandardToolRunner: React.FC<ToolRunnerProps> = ({ tool }) => {
 
       revokeAllObjectUrls();
       setError(null);
+      setDiffResult(null);
+      setConvertedDataOutput('');
       setStatus('processing');
-      setProgress(25);
+      setProgress(20);
       setMessage('Initializing local processing engine...');
 
       let outBlob: Blob | null = null;
@@ -264,29 +454,31 @@ const StandardToolRunner: React.FC<ToolRunnerProps> = ({ tool }) => {
       // ----------------- PDF TOOLS -----------------
       if (tool.id === 'merge-pdf') {
         if (files.length < 2) throw new Error('Please select at least 2 PDF files to merge.');
-        setMessage(`Merging ${files.length} documents...`);
-        setProgress(50);
-        const mergeRes = await PDFEngine.mergePDFs(files);
+        const mergeRes = await PDFEngine.mergePDFs(files, {
+          signal,
+          onProgress: (p, m) => {
+            setProgress(p);
+            setMessage(m);
+          },
+        });
         outBlob = mergeRes.blob;
         outFileName = 'merged-document.pdf';
         originalSize = files.reduce((acc, f) => acc + f.size, 0);
       } else if (tool.id === 'split-pdf') {
         if (!files[0]) throw new Error('Please select a PDF file to split.');
-        setMessage('Splitting pages...');
-        setProgress(60);
-        const splitRes = await PDFEngine.splitPDF(files[0], splitMode, splitRange);
+        const splitRes = await PDFEngine.splitPDF(files[0], splitMode, splitRange, {
+          signal,
+          onProgress: (p, m) => {
+            setProgress(p);
+            setMessage(m);
+          },
+        });
         outBlob = splitRes.blob;
         outFileName = splitRes.fileName;
       } else if (tool.id === 'compress-pdf') {
         if (files.length === 0) throw new Error('Please select at least one PDF file.');
         const targetBytes = getTargetSizeBytes();
         if (files.length === 1) {
-          setMessage(
-            compressMode === 'target' && targetBytes
-              ? `Calibrating resolution to compress to ~${Math.round(targetBytes / 1024)} KB with maximum text clarity...`
-              : 'Optimizing font tables and stripping unreferenced objects...'
-          );
-          setProgress(30);
           const compRes = await PDFEngine.compressPDF(files[0], {
             mode: compressMode === 'quality' ? 'quality' : 'target',
             targetSizeBytes: targetBytes,
@@ -312,8 +504,7 @@ const StandardToolRunner: React.FC<ToolRunnerProps> = ({ tool }) => {
               onProgress: (filePct, fileMsg) => {
                 const basePct = Math.round((i / files.length) * 90);
                 const fileChunk = (1 / files.length) * 90;
-                const overallPct = Math.round(basePct + (filePct / 100) * fileChunk);
-                setProgress(overallPct);
+                setProgress(Math.round(basePct + (filePct / 100) * fileChunk));
                 setMessage(`[${i + 1}/${files.length}] ${f.name}: ${fileMsg}`);
               },
             });
@@ -356,12 +547,14 @@ const StandardToolRunner: React.FC<ToolRunnerProps> = ({ tool }) => {
       } else if (tool.id === 'watermark-pdf') {
         if (files.length === 0) throw new Error('Please select at least one PDF file.');
         if (files.length === 1) {
-          setMessage('Stamping vector watermark overlay...');
+          setMessage('Stamping centered vector watermark overlay...');
           setProgress(60);
           outBlob = await PDFEngine.watermarkPDF(files[0], watermarkText, {
             opacity: watermarkOpacity,
             color: watermarkColor,
             rotation: watermarkRotation,
+            fontSize: watermarkFontSize,
+            tiled: watermarkTiled,
           });
           outFileName = `watermarked-${files[0].name}`;
         } else {
@@ -375,6 +568,8 @@ const StandardToolRunner: React.FC<ToolRunnerProps> = ({ tool }) => {
               opacity: watermarkOpacity,
               color: watermarkColor,
               rotation: watermarkRotation,
+              fontSize: watermarkFontSize,
+              tiled: watermarkTiled,
             });
             const outName = `watermarked-${f.name}`;
             processed.push({ name: outName, blob: b, url: registerObjectUrl(URL.createObjectURL(b)), size: b.size });
@@ -389,11 +584,13 @@ const StandardToolRunner: React.FC<ToolRunnerProps> = ({ tool }) => {
       } else if (tool.id === 'page-numbers-pdf') {
         if (files.length === 0) throw new Error('Please select at least one PDF file.');
         if (files.length === 1) {
-          setMessage('Calculating coordinates and stamping page numbers...');
+          setMessage('Calculating crop-box coordinates and stamping page numbers...');
           setProgress(60);
           outBlob = await PDFEngine.addPageNumbersPDF(files[0], {
             position: pageNumberPos,
             format: pageNumberFormat,
+            startPage: pageNumberStart,
+            fontSize: pageNumberSize,
           });
           outFileName = `numbered-${files[0].name}`;
         } else {
@@ -406,6 +603,8 @@ const StandardToolRunner: React.FC<ToolRunnerProps> = ({ tool }) => {
             const b = await PDFEngine.addPageNumbersPDF(f, {
               position: pageNumberPos,
               format: pageNumberFormat,
+              startPage: pageNumberStart,
+              fontSize: pageNumberSize,
             });
             const outName = `numbered-${f.name}`;
             processed.push({ name: outName, blob: b, url: registerObjectUrl(URL.createObjectURL(b)), size: b.size });
@@ -419,51 +618,70 @@ const StandardToolRunner: React.FC<ToolRunnerProps> = ({ tool }) => {
         }
       } else if (tool.id === 'remove-pages-pdf') {
         if (!files[0]) throw new Error('Please select a PDF file.');
-        const pages = pagesToRemoveStr
-          .split(',')
-          .map((p) => parseInt(p.trim(), 10))
-          .filter((n) => !isNaN(n));
-        if (pages.length === 0) throw new Error('Enter valid page numbers to delete.');
-        setMessage('Excising pages...');
+        if (!pagesToRemoveStr.trim()) throw new Error('Enter page numbers or ranges to delete (e.g. 2, 4-6).');
+        setMessage('Removing selected pages...');
         setProgress(60);
-        outBlob = await PDFEngine.removePagesPDF(files[0], pages);
+        outBlob = await PDFEngine.removePagesPDF(files[0], pagesToRemoveStr);
         outFileName = `cleaned-${files[0].name}`;
       } else if (tool.id === 'pdf-metadata') {
         if (!files[0]) throw new Error('Please select a PDF file.');
-        setMessage('Updating document catalog metadata...');
+        setMessage(metaWipeAll ? 'Wiping all document metadata tags...' : 'Updating document catalog metadata...');
         setProgress(60);
         outBlob = await PDFEngine.editPDFMetadata(files[0], {
           title: metaTitle,
           author: metaAuthor,
+          subject: metaSubject,
+          keywords: metaKeywords,
+          wipeAll: metaWipeAll,
         });
         outFileName = `metadata-${files[0].name}`;
       } else if (tool.id === 'images-to-pdf' || tool.id === 'scan-to-pdf') {
         if (files.length === 0) throw new Error('Please snap or select one or more photos.');
-        setMessage(`Compiling ${files.length} photo${files.length > 1 ? 's' : ''} into borderless PDF document...`);
+        setMessage(`Compiling ${files.length} photo${files.length > 1 ? 's' : ''} into PDF document...`);
         setProgress(60);
         outBlob = await PDFEngine.imagesToPDF(files, {
           pageSize: imgPdfSize,
           orientation: imgPdfOrientation,
           margin: imgPdfMargin,
+          enhanceScan: tool.id === 'scan-to-pdf' && scanEnhance,
         });
         outFileName = tool.id === 'scan-to-pdf' ? `scanned-document-${Date.now()}.pdf` : 'images-collection.pdf';
         originalSize = files.reduce((acc, f) => acc + f.size, 0);
       } else if (tool.id === 'text-to-pdf') {
         setMessage('Paginating and rendering typography...');
         setProgress(60);
-        outBlob = await PDFEngine.textToPDF(plainTextInput, { title: 'FileForge Document' });
-        outFileName = 'document.pdf';
+        outBlob = await PDFEngine.textToPDF(plainTextInput, {
+          title: files[0]?.name.replace(/\.[^/.]+$/, '') || 'FileForge Document',
+          fontFamily: textFontFamily,
+          fontSize: textFontSize,
+          lineNumbers: textLineNumbers,
+        });
+        outFileName = files[0] ? `${files[0].name.replace(/\.[^/.]+$/, '')}.pdf` : 'document.pdf';
         originalSize = new Blob([plainTextInput]).size;
       } else if (tool.id === 'lock-pdf') {
         if (files.length === 0) throw new Error('Please select at least one PDF file to protect.');
         if (!pdfPassword) throw new Error('Please enter a password.');
         if (pdfPassword !== pdfPasswordConfirm) throw new Error('Passwords do not match.');
+
+        const encryptOne = (f: File) =>
+          lockMode === 'standard-pdf'
+            ? PDFEngine.lockPDFStandard(f, pdfPassword)
+            : PDFEngine.lockFileWithPassword(f, pdfPassword);
+
+        const nameFor = (f: File) =>
+          lockMode === 'standard-pdf'
+            ? `protected-${f.name.replace(/\.fileforge$/i, '')}`
+            : `protected-${f.name.replace(/\.fileforge$/i, '')}.fileforge`;
+
         if (files.length === 1) {
-          setMessage('Encrypting file with AES-256-GCM and PBKDF2 key derivation...');
+          setMessage(
+            lockMode === 'standard-pdf'
+              ? 'Encrypting PDF with standard password security...'
+              : 'Encrypting file with AES-256-GCM vault...'
+          );
           setProgress(60);
-          outBlob = await PDFEngine.lockFileWithPassword(files[0], pdfPassword);
-          const baseName = files[0].name.replace(/\.fileforge$/i, '');
-          outFileName = `protected-${baseName}.fileforge`;
+          outBlob = await encryptOne(files[0]);
+          outFileName = nameFor(files[0]);
         } else {
           const processed: { name: string; blob: Blob; url: string; size: number }[] = [];
           for (let i = 0; i < files.length; i++) {
@@ -471,9 +689,8 @@ const StandardToolRunner: React.FC<ToolRunnerProps> = ({ tool }) => {
             const f = files[i];
             setMessage(`Protecting PDF ${i + 1} of ${files.length}: ${f.name}...`);
             setProgress(Math.round(((i + 0.5) / files.length) * 100));
-            const b = await PDFEngine.lockFileWithPassword(f, pdfPassword);
-            const baseName = f.name.replace(/\.fileforge$/i, '');
-            const outName = `protected-${baseName}.fileforge`;
+            const b = await encryptOne(f);
+            const outName = nameFor(f);
             processed.push({ name: outName, blob: b, url: registerObjectUrl(URL.createObjectURL(b)), size: b.size });
           }
           setMessage('Packaging protected PDFs into ZIP...');
@@ -486,13 +703,14 @@ const StandardToolRunner: React.FC<ToolRunnerProps> = ({ tool }) => {
       } else if (tool.id === 'unlock-pdf') {
         if (files.length === 0) throw new Error('Please select at least one PDF file to unlock.');
         if (files.length === 1) {
-          setMessage('Decrypting security permissions and stripping password restrictions...');
-          setProgress(60);
-          if (pdfPassword) {
-            outBlob = await PDFEngine.unlockFileWithPassword(files[0], pdfPassword);
-          } else {
-            outBlob = await PDFEngine.unlockPDF(files[0]);
-          }
+          setMessage('Decrypting security permissions and password protection...');
+          outBlob = await PDFEngine.unlockPDF(files[0], pdfPassword || undefined, {
+            signal,
+            onProgress: (p, m) => {
+              setProgress(p);
+              setMessage(m);
+            },
+          });
           let cleanName = files[0].name.replace(/^protected-/, 'unlocked-').replace(/\.(fileforge|enc)$/i, '');
           if (!cleanName.toLowerCase().endsWith('.pdf')) cleanName += '.pdf';
           outFileName = cleanName;
@@ -503,9 +721,7 @@ const StandardToolRunner: React.FC<ToolRunnerProps> = ({ tool }) => {
             const f = files[i];
             setMessage(`Unlocking PDF ${i + 1} of ${files.length}: ${f.name}...`);
             setProgress(Math.round(((i + 0.5) / files.length) * 100));
-            const b = pdfPassword
-              ? await PDFEngine.unlockFileWithPassword(f, pdfPassword)
-              : await PDFEngine.unlockPDF(f);
+            const b = await PDFEngine.unlockPDF(f, pdfPassword || undefined, { signal });
             let cleanName = f.name.replace(/^protected-/, 'unlocked-').replace(/\.(fileforge|enc)$/i, '');
             if (!cleanName.toLowerCase().endsWith('.pdf')) cleanName += '.pdf';
             processed.push({ name: cleanName, blob: b, url: registerObjectUrl(URL.createObjectURL(b)), size: b.size });
@@ -519,12 +735,13 @@ const StandardToolRunner: React.FC<ToolRunnerProps> = ({ tool }) => {
         }
       } else if (tool.id === 'reorder-pdf') {
         if (!files[0]) throw new Error('Please select a PDF file.');
-        const order = reorderPagePlans.length > 0
-          ? reorderPagePlans
-          : reorderOrderStr
-              .split(',')
-              .map((s) => parseInt(s.trim(), 10) - 1)
-              .filter((n) => !isNaN(n));
+        const order =
+          reorderPagePlans.length > 0
+            ? reorderPagePlans
+            : reorderOrderStr
+                .split(',')
+                .map((s) => parseInt(s.trim(), 10) - 1)
+                .filter((n) => !isNaN(n));
         if (order.length === 0) throw new Error('Please specify valid page order (e.g. 2, 1, 3).');
         setMessage('Reorganizing pages and embedding custom device assets...');
         setProgress(60);
@@ -534,10 +751,17 @@ const StandardToolRunner: React.FC<ToolRunnerProps> = ({ tool }) => {
         if (!files[0]) throw new Error('Please select a PDF file to convert.');
         setMessage('Rendering PDF pages onto high-density canvas...');
         setProgress(30);
-        const imgRes = await PDFEngine.pdfToImages(files[0], pdfToImgFormat, pdfToImgDpi, (pct, msg) => {
-          setProgress(pct);
-          setMessage(msg);
-        }, signal);
+        const imgRes = await PDFEngine.pdfToImages(
+          files[0],
+          pdfToImgFormat,
+          pdfToImgDpi,
+          (pct, msg) => {
+            setProgress(pct);
+            setMessage(msg);
+          },
+          signal,
+          pdfToImgTransparent
+        );
         outBlob = imgRes.zipBlob;
         outFileName = `${files[0].name.replace(/\.[^/.]+$/, '')}-pages.zip`;
         imgRes.images.forEach((img) => registerObjectUrl(img.url));
@@ -564,8 +788,7 @@ const StandardToolRunner: React.FC<ToolRunnerProps> = ({ tool }) => {
               onProgress: (filePct, fileMsg) => {
                 const basePct = Math.round((i / files.length) * 90);
                 const fileChunk = (1 / files.length) * 90;
-                const overallPct = Math.round(basePct + (filePct / 100) * fileChunk);
-                setProgress(overallPct);
+                setProgress(Math.round(basePct + (filePct / 100) * fileChunk));
                 setMessage(`[${i + 1}/${files.length}] ${f.name}: ${fileMsg}`);
               },
               signal,
@@ -589,18 +812,20 @@ const StandardToolRunner: React.FC<ToolRunnerProps> = ({ tool }) => {
         if (files.length === 1) {
           setMessage(
             compressMode === 'target' && targetBytes
-              ? `Compressing to target size (< ${(targetBytes / (1024 * 1024)).toFixed(1)} MB)...`
-              : 'Analyzing image frequencies and optimizing quantization tables...'
+              ? `Compressing accurately to fit under ${Math.round(targetBytes / 1024)} KB...`
+              : 'Optimizing image quantization tables...'
           );
           setProgress(50);
           const res = await ImageEngine.compressImage(files[0], {
             mode: compressMode === 'quality' ? 'quality' : 'target',
             targetSizeBytes: targetBytes,
             quality: imgQuality / 100,
+            format: compressImgFormat,
             signal,
           });
           outBlob = res.blob;
-          outFileName = `compressed-${files[0].name.replace(/\.[^/.]+$/, '')}.webp`;
+          const ext = ImageEngine.mimeToExtension(res.mimeType);
+          outFileName = `compressed-${files[0].name.replace(/\.[^/.]+$/, '')}.${ext}`;
         } else {
           const processed: { name: string; blob: Blob; url: string; size: number }[] = [];
           for (let i = 0; i < files.length; i++) {
@@ -612,9 +837,11 @@ const StandardToolRunner: React.FC<ToolRunnerProps> = ({ tool }) => {
               mode: compressMode === 'quality' ? 'quality' : 'target',
               targetSizeBytes: targetBytes,
               quality: imgQuality / 100,
+              format: compressImgFormat,
               signal,
             });
-            const outName = `compressed-${f.name.replace(/\.[^/.]+$/, '')}.webp`;
+            const ext = ImageEngine.mimeToExtension(res.mimeType);
+            const outName = `compressed-${f.name.replace(/\.[^/.]+$/, '')}.${ext}`;
             processed.push({ name: outName, blob: res.blob, url: registerObjectUrl(URL.createObjectURL(res.blob)), size: res.blob.size });
           }
           setMessage('Packaging compressed images into ZIP...');
@@ -626,7 +853,7 @@ const StandardToolRunner: React.FC<ToolRunnerProps> = ({ tool }) => {
         }
       } else if (tool.id === 'convert-image') {
         if (files.length === 0) throw new Error('Please select image(s) to convert.');
-        const ext = targetFormat === 'image/jpeg' ? 'jpg' : targetFormat === 'image/png' ? 'png' : 'webp';
+        const ext = ImageEngine.mimeToExtension(targetFormat);
         if (files.length === 1) {
           setMessage(`Converting pixels to ${ext.toUpperCase()}...`);
           setProgress(60);
@@ -653,15 +880,17 @@ const StandardToolRunner: React.FC<ToolRunnerProps> = ({ tool }) => {
       } else if (tool.id === 'resize-image') {
         if (files.length === 0) throw new Error('Please select image(s) to resize.');
         if (files.length === 1) {
-          setMessage('Bicubic scaling image buffer...');
+          setMessage('Resampling image with high-quality filter...');
           setProgress(60);
           const res = await ImageEngine.resizeImage(files[0], {
             scalePercent: resizeMode === 'percent' ? scalePercent : undefined,
             width: resizeMode === 'exact' ? resizeWidth : undefined,
             height: resizeMode === 'exact' ? resizeHeight : undefined,
+            maintainAspect,
           });
           outBlob = res.blob;
-          outFileName = `resized-${files[0].name}`;
+          const ext = ImageEngine.mimeToExtension(res.mimeType);
+          outFileName = `resized-${files[0].name.replace(/\.[^/.]+$/, '')}.${ext}`;
         } else {
           const processed: { name: string; blob: Blob; url: string; size: number }[] = [];
           for (let i = 0; i < files.length; i++) {
@@ -673,8 +902,10 @@ const StandardToolRunner: React.FC<ToolRunnerProps> = ({ tool }) => {
               scalePercent: resizeMode === 'percent' ? scalePercent : undefined,
               width: resizeMode === 'exact' ? resizeWidth : undefined,
               height: resizeMode === 'exact' ? resizeHeight : undefined,
+              maintainAspect,
             });
-            const outName = `resized-${f.name}`;
+            const ext = ImageEngine.mimeToExtension(res.mimeType);
+            const outName = `resized-${f.name.replace(/\.[^/.]+$/, '')}.${ext}`;
             processed.push({ name: outName, blob: res.blob, url: registerObjectUrl(URL.createObjectURL(res.blob)), size: res.blob.size });
           }
           setMessage('Packaging resized images into ZIP...');
@@ -730,33 +961,35 @@ const StandardToolRunner: React.FC<ToolRunnerProps> = ({ tool }) => {
             w = targetW;
           }
         }
-        outBlob = await ImageEngine.cropImage(files[0], { x, y, width: w, height: h });
-        outFileName = `cropped-${files[0].name}`;
+        const res = await ImageEngine.cropImage(files[0], { x, y, width: w, height: h });
+        outBlob = res.blob;
+        outFileName = `cropped-${files[0].name.replace(/\.[^/.]+$/, '')}.${ImageEngine.mimeToExtension(res.mimeType)}`;
       } else if (tool.id === 'rotate-image') {
         if (files.length === 0) throw new Error('Please select image(s).');
         if (files.length === 1) {
           setMessage('Transforming image orientation...');
           setProgress(60);
-          outBlob = await ImageEngine.rotateFlipImage(files[0], {
+          const res = await ImageEngine.rotateFlipImage(files[0], {
             rotateDegrees: rotateDeg,
             flipH,
             flipV,
           });
-          outFileName = `rotated-${files[0].name}`;
+          outBlob = res.blob;
+          outFileName = `rotated-${files[0].name.replace(/\.[^/.]+$/, '')}.${ImageEngine.mimeToExtension(res.mimeType)}`;
         } else {
           const processed: { name: string; blob: Blob; url: string; size: number }[] = [];
           for (let i = 0; i < files.length; i++) {
-            signal?.throwIfAborted();
+            signal.throwIfAborted();
             const f = files[i];
             setMessage(`Rotating image ${i + 1} of ${files.length}: ${f.name}...`);
             setProgress(Math.round(((i + 0.5) / files.length) * 100));
-            const b = await ImageEngine.rotateFlipImage(f, {
+            const res = await ImageEngine.rotateFlipImage(f, {
               rotateDegrees: rotateDeg,
               flipH,
               flipV,
             });
-            const outName = `rotated-${f.name}`;
-            processed.push({ name: outName, blob: b, url: registerObjectUrl(URL.createObjectURL(b)), size: b.size });
+            const outName = `rotated-${f.name.replace(/\.[^/.]+$/, '')}.${ImageEngine.mimeToExtension(res.mimeType)}`;
+            processed.push({ name: outName, blob: res.blob, url: registerObjectUrl(URL.createObjectURL(res.blob)), size: res.blob.size });
           }
           setMessage('Packaging rotated images into ZIP...');
           setProgress(95);
@@ -770,18 +1003,19 @@ const StandardToolRunner: React.FC<ToolRunnerProps> = ({ tool }) => {
         if (files.length === 1) {
           setMessage('Rendering shader filters...');
           setProgress(60);
-          outBlob = await ImageEngine.applyImageFilter(files[0], filterType);
-          outFileName = `filtered-${files[0].name}`;
+          const res = await ImageEngine.applyImageFilter(files[0], filterType);
+          outBlob = res.blob;
+          outFileName = `filtered-${files[0].name.replace(/\.[^/.]+$/, '')}.${ImageEngine.mimeToExtension(res.mimeType)}`;
         } else {
           const processed: { name: string; blob: Blob; url: string; size: number }[] = [];
           for (let i = 0; i < files.length; i++) {
-            signal?.throwIfAborted();
+            signal.throwIfAborted();
             const f = files[i];
             setMessage(`Applying filter to image ${i + 1} of ${files.length}: ${f.name}...`);
             setProgress(Math.round(((i + 0.5) / files.length) * 100));
-            const b = await ImageEngine.applyImageFilter(f, filterType);
-            const outName = `filtered-${f.name}`;
-            processed.push({ name: outName, blob: b, url: registerObjectUrl(URL.createObjectURL(b)), size: b.size });
+            const res = await ImageEngine.applyImageFilter(f, filterType);
+            const outName = `filtered-${f.name.replace(/\.[^/.]+$/, '')}.${ImageEngine.mimeToExtension(res.mimeType)}`;
+            processed.push({ name: outName, blob: res.blob, url: registerObjectUrl(URL.createObjectURL(res.blob)), size: res.blob.size });
           }
           setMessage('Packaging filtered images into ZIP...');
           setProgress(95);
@@ -795,18 +1029,19 @@ const StandardToolRunner: React.FC<ToolRunnerProps> = ({ tool }) => {
         if (files.length === 1) {
           setMessage('Applying blur kernel...');
           setProgress(60);
-          outBlob = await ImageEngine.blurPixelateImage(files[0], blurMode, blurIntensity);
-          outFileName = `blurred-${files[0].name}`;
+          const res = await ImageEngine.blurPixelateImage(files[0], blurMode, blurIntensity);
+          outBlob = res.blob;
+          outFileName = `blurred-${files[0].name.replace(/\.[^/.]+$/, '')}.${ImageEngine.mimeToExtension(res.mimeType)}`;
         } else {
           const processed: { name: string; blob: Blob; url: string; size: number }[] = [];
           for (let i = 0; i < files.length; i++) {
-            signal?.throwIfAborted();
+            signal.throwIfAborted();
             const f = files[i];
             setMessage(`Blurring image ${i + 1} of ${files.length}: ${f.name}...`);
             setProgress(Math.round(((i + 0.5) / files.length) * 100));
-            const b = await ImageEngine.blurPixelateImage(f, blurMode, blurIntensity);
-            const outName = `blurred-${f.name}`;
-            processed.push({ name: outName, blob: b, url: registerObjectUrl(URL.createObjectURL(b)), size: b.size });
+            const res = await ImageEngine.blurPixelateImage(f, blurMode, blurIntensity);
+            const outName = `blurred-${f.name.replace(/\.[^/.]+$/, '')}.${ImageEngine.mimeToExtension(res.mimeType)}`;
+            processed.push({ name: outName, blob: res.blob, url: registerObjectUrl(URL.createObjectURL(res.blob)), size: res.blob.size });
           }
           setMessage('Packaging blurred images into ZIP...');
           setProgress(95);
@@ -821,7 +1056,6 @@ const StandardToolRunner: React.FC<ToolRunnerProps> = ({ tool }) => {
         setProgress(60);
         const colors = await ImageEngine.extractColorPalette(files[0], 8);
         setPaletteColors(colors);
-        // Also provide a JSON summary
         outBlob = new Blob([JSON.stringify(colors, null, 2)], { type: 'application/json' });
         outFileName = 'palette.json';
       } else if (tool.id === 'image-to-base64') {
@@ -836,7 +1070,7 @@ const StandardToolRunner: React.FC<ToolRunnerProps> = ({ tool }) => {
         } else {
           const processed: { name: string; blob: Blob; url: string; size: number }[] = [];
           for (let i = 0; i < files.length; i++) {
-            signal?.throwIfAborted();
+            signal.throwIfAborted();
             const f = files[i];
             setMessage(`Encoding image ${i + 1} of ${files.length}: ${f.name}...`);
             setProgress(Math.round(((i + 0.5) / files.length) * 100));
@@ -862,7 +1096,7 @@ const StandardToolRunner: React.FC<ToolRunnerProps> = ({ tool }) => {
         } else {
           const processed: { name: string; blob: Blob; url: string; size: number }[] = [];
           for (let i = 0; i < files.length; i++) {
-            signal?.throwIfAborted();
+            signal.throwIfAborted();
             const f = files[i];
             setMessage(`Rasterizing SVG ${i + 1} of ${files.length}: ${f.name}...`);
             setProgress(Math.round(((i + 0.5) / files.length) * 100));
@@ -883,14 +1117,14 @@ const StandardToolRunner: React.FC<ToolRunnerProps> = ({ tool }) => {
       else if (tool.id === 'ppt-to-pdf') {
         if (files.length === 0) throw new Error('Please select PowerPoint file(s) (.pptx).');
         if (files.length === 1) {
-          setMessage('Parsing slide XML and extracting decks...');
+          setMessage('Parsing slide geometry, tables, images & layouts...');
           setProgress(60);
           outBlob = await DocEngine.pptxToPdf(files[0]);
           outFileName = `${files[0].name.replace(/\.[^/.]+$/, '')}.pdf`;
         } else {
           const processed: { name: string; blob: Blob; url: string; size: number }[] = [];
           for (let i = 0; i < files.length; i++) {
-            signal?.throwIfAborted();
+            signal.throwIfAborted();
             const f = files[i];
             setMessage(`Converting PowerPoint ${i + 1} of ${files.length}: ${f.name}...`);
             setProgress(Math.round(((i + 0.5) / files.length) * 100));
@@ -906,16 +1140,16 @@ const StandardToolRunner: React.FC<ToolRunnerProps> = ({ tool }) => {
           originalSize = files.reduce((acc, f) => acc + f.size, 0);
         }
       } else if (tool.id === 'word-to-pdf') {
-        if (files.length === 0) throw new Error('Please select Word file(s) (.docx, .doc).');
+        if (files.length === 0) throw new Error('Please select Word file(s) (.docx).');
         if (files.length === 1) {
-          setMessage('Parsing paragraphs, headings, and document XML...');
+          setMessage('Parsing headings, tables, images, and paragraphs...');
           setProgress(60);
           outBlob = await DocEngine.docxToPdf(files[0]);
           outFileName = `${files[0].name.replace(/\.[^/.]+$/, '')}.pdf`;
         } else {
           const processed: { name: string; blob: Blob; url: string; size: number }[] = [];
           for (let i = 0; i < files.length; i++) {
-            signal?.throwIfAborted();
+            signal.throwIfAborted();
             const f = files[i];
             setMessage(`Converting Word doc ${i + 1} of ${files.length}: ${f.name}...`);
             setProgress(Math.round(((i + 0.5) / files.length) * 100));
@@ -933,14 +1167,14 @@ const StandardToolRunner: React.FC<ToolRunnerProps> = ({ tool }) => {
       } else if (tool.id === 'excel-to-pdf') {
         if (files.length === 0) throw new Error('Please select Excel or CSV file(s).');
         if (files.length === 1) {
-          setMessage('Formatting worksheets and rendering tabular cells...');
+          setMessage('Auto-sizing columns and rendering tabular worksheets...');
           setProgress(60);
           outBlob = await DocEngine.excelToPdf(files[0]);
           outFileName = `${files[0].name.replace(/\.[^/.]+$/, '')}.pdf`;
         } else {
           const processed: { name: string; blob: Blob; url: string; size: number }[] = [];
           for (let i = 0; i < files.length; i++) {
-            signal?.throwIfAborted();
+            signal.throwIfAborted();
             const f = files[i];
             setMessage(`Converting spreadsheet ${i + 1} of ${files.length}: ${f.name}...`);
             setProgress(Math.round(((i + 0.5) / files.length) * 100));
@@ -965,7 +1199,7 @@ const StandardToolRunner: React.FC<ToolRunnerProps> = ({ tool }) => {
         } else {
           const processed: { name: string; blob: Blob; url: string; size: number }[] = [];
           for (let i = 0; i < files.length; i++) {
-            signal?.throwIfAborted();
+            signal.throwIfAborted();
             const f = files[i];
             setMessage(`Converting CSV ${i + 1} of ${files.length}: ${f.name}...`);
             setProgress(Math.round(((i + 0.5) / files.length) * 100));
@@ -983,18 +1217,19 @@ const StandardToolRunner: React.FC<ToolRunnerProps> = ({ tool }) => {
       } else if (tool.id === 'excel-to-csv') {
         if (files.length === 0) throw new Error('Please select Excel file(s) (.xlsx, .xls).');
         if (files.length === 1) {
-          setMessage('Extracting active worksheet into CSV...');
+          setMessage('Extracting worksheet into CSV...');
           setProgress(60);
-          outBlob = await DocEngine.excelToCsv(files[0]);
-          outFileName = `${files[0].name.replace(/\.[^/.]+$/, '')}.csv`;
+          outBlob = await DocEngine.excelToCsv(files[0], excelSheetChoice);
+          const isZipOut = excelSheetChoice === 'all' && excelSheets.length > 1;
+          outFileName = `${files[0].name.replace(/\.[^/.]+$/, '')}.${isZipOut ? 'zip' : 'csv'}`;
         } else {
           const processed: { name: string; blob: Blob; url: string; size: number }[] = [];
           for (let i = 0; i < files.length; i++) {
-            signal?.throwIfAborted();
+            signal.throwIfAborted();
             const f = files[i];
             setMessage(`Converting Excel ${i + 1} of ${files.length}: ${f.name}...`);
             setProgress(Math.round(((i + 0.5) / files.length) * 100));
-            const b = await DocEngine.excelToCsv(f);
+            const b = await DocEngine.excelToCsv(f, 0);
             const outName = `${f.name.replace(/\.[^/.]+$/, '')}.csv`;
             processed.push({ name: outName, blob: b, url: registerObjectUrl(URL.createObjectURL(b)), size: b.size });
           }
@@ -1006,17 +1241,27 @@ const StandardToolRunner: React.FC<ToolRunnerProps> = ({ tool }) => {
           originalSize = files.reduce((acc, f) => acc + f.size, 0);
         }
       } else if (tool.id === 'json-to-csv') {
-        setMessage('Flattening JSON keys and parsing rows...');
+        setMessage(jsonCsvDirection === 'json-to-csv' ? 'Flattening JSON keys to CSV...' : 'Parsing CSV rows to JSON...');
         setProgress(60);
-        const csvStr = DocEngine.jsonToCsv(jsonInput);
-        outBlob = new Blob([csvStr], { type: 'text/csv;charset=utf-8;' });
-        outFileName = 'converted.csv';
+        if (jsonCsvDirection === 'json-to-csv') {
+          const csvStr = DocEngine.jsonToCsv(jsonInput);
+          setConvertedDataOutput(csvStr);
+          outBlob = new Blob([csvStr], { type: 'text/csv;charset=utf-8;' });
+          outFileName = files[0] ? `${files[0].name.replace(/\.[^/.]+$/, '')}.csv` : 'converted.csv';
+        } else {
+          const jsonStr = DocEngine.csvToJson(jsonInput);
+          setConvertedDataOutput(jsonStr);
+          outBlob = new Blob([jsonStr], { type: 'application/json;charset=utf-8;' });
+          outFileName = files[0] ? `${files[0].name.replace(/\.[^/.]+$/, '')}.json` : 'converted.json';
+        }
         originalSize = new Blob([jsonInput]).size;
       } else if (tool.id === 'markdown-to-pdf') {
-        setMessage('Compiling Markdown syntax into PDF typography...');
+        setMessage('Compiling Markdown blocks, tables & code into styled PDF...');
         setProgress(60);
-        outBlob = await PDFEngine.textToPDF(markdownInput, { title: 'Markdown Export' });
-        outFileName = 'markdown-document.pdf';
+        outBlob = await DocEngine.markdownToPdf(markdownInput, {
+          title: files[0]?.name.replace(/\.[^/.]+$/, '') || undefined,
+        });
+        outFileName = files[0] ? `${files[0].name.replace(/\.[^/.]+$/, '')}.pdf` : 'markdown-document.pdf';
         originalSize = new Blob([markdownInput]).size;
       }
 
@@ -1031,7 +1276,6 @@ const StandardToolRunner: React.FC<ToolRunnerProps> = ({ tool }) => {
         if (fileCompressionFormat === 'smart' && files.length === 1) {
           const f = files[0];
           if (f.type === 'application/pdf' || f.name.toLowerCase().endsWith('.pdf')) {
-            setMessage('Applying targeted PDF stream compaction...');
             const comp = await PDFEngine.compressPDF(f, {
               mode: compressMode === 'quality' ? 'quality' : 'target',
               targetSizeBytes: targetBytes,
@@ -1045,7 +1289,6 @@ const StandardToolRunner: React.FC<ToolRunnerProps> = ({ tool }) => {
             outBlob = comp.blob;
             outFileName = `compressed-${f.name}`;
           } else if (f.type.startsWith('image/')) {
-            setMessage('Applying targeted image quantization...');
             const comp = await ImageEngine.compressImage(f, {
               mode: compressMode === 'quality' ? 'quality' : 'target',
               targetSizeBytes: targetBytes,
@@ -1053,7 +1296,7 @@ const StandardToolRunner: React.FC<ToolRunnerProps> = ({ tool }) => {
               signal,
             });
             outBlob = comp.blob;
-            outFileName = `compressed-${f.name.replace(/\.[^/.]+$/, '')}.webp`;
+            outFileName = `compressed-${f.name.replace(/\.[^/.]+$/, '')}.${ImageEngine.mimeToExtension(comp.mimeType)}`;
           } else {
             const comp = await ArchiveEngine.compressGenericFiles([f], 'gzip', 9);
             outBlob = comp.blob;
@@ -1083,16 +1326,15 @@ const StandardToolRunner: React.FC<ToolRunnerProps> = ({ tool }) => {
         setMessage('Unpacking archive entries in memory...');
         setProgress(60);
         const extracted = await ArchiveEngine.extractAllFromZip(files[0]);
-        if (extracted.length === 0) throw new Error('ZIP archive is empty or could not be read.');
+        if (extracted.length === 0) throw new Error('ZIP archive is empty or contains only folders.');
         extracted.forEach((item) => registerObjectUrl(item.url));
         additionalFiles = extracted;
-        // The first extracted file is the main result
         outBlob = extracted[0].blob;
-        outFileName = extracted[0].name;
+        outFileName = extracted[0].name.split('/').pop() || extracted[0].name;
       } else if (tool.id === 'qr-code-studio') {
         setMessage('Rendering high-resolution vector QR code...');
         setProgress(60);
-        const qrRes = await CryptoEngine.generateQrCode(qrText, {
+        const qrRes = await CryptoEngine.generateQrCode(qrText || 'https://fileforge.pro', {
           darkColor: qrDark,
           lightColor: qrLight,
           width: 800,
@@ -1103,7 +1345,7 @@ const StandardToolRunner: React.FC<ToolRunnerProps> = ({ tool }) => {
         originalSize = 0;
       } else if (tool.id === 'file-hash') {
         if (!files[0]) throw new Error('Please select a file to compute hashes.');
-        setMessage('Streaming bytes through hardware-accelerated WebCrypto SHA engines...');
+        setMessage('Computing SHA-256, SHA-512, and SHA-1 checksums...');
         setProgress(60);
         const h = await CryptoEngine.calculateFileHashes(files[0]);
         setHashes(h);
@@ -1123,6 +1365,17 @@ const StandardToolRunner: React.FC<ToolRunnerProps> = ({ tool }) => {
         outBlob = new Blob([generatedPass], { type: 'text/plain' });
         outFileName = 'generated-password.txt';
         originalSize = 0;
+      } else if (tool.id === 'text-diff') {
+        setMessage('Computing line-by-line LCS diff...');
+        setProgress(60);
+        const lines = computeLineDiff(diffTextA, diffTextB);
+        setDiffResult(lines);
+        const patchText = lines
+          .map((l) => (l.type === 'add' ? `+ ${l.text}` : l.type === 'del' ? `- ${l.text}` : `  ${l.text}`))
+          .join('\n');
+        outBlob = new Blob([patchText], { type: 'text/plain;charset=utf-8' });
+        outFileName = 'diff-comparison.diff.txt';
+        originalSize = new Blob([diffTextA]).size;
       }
 
       if (!outBlob) {
@@ -1169,7 +1422,6 @@ const StandardToolRunner: React.FC<ToolRunnerProps> = ({ tool }) => {
 
   return (
     <div className="max-w-4xl mx-auto space-y-8">
-      {/* Tool Header */}
       <div className="text-center space-y-2">
         <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-blue-500/10 border border-blue-500/20 text-blue-400 text-[11px] font-semibold uppercase tracking-wider">
           <Zap className="w-3 h-3" />
@@ -1185,23 +1437,15 @@ const StandardToolRunner: React.FC<ToolRunnerProps> = ({ tool }) => {
         <p className="text-xs sm:text-sm text-slate-400 max-w-lg mx-auto">{tool.description}</p>
       </div>
 
-      {/* Main Interactive Workstation */}
       <div className="glass-panel rounded-3xl p-6 sm:p-10 border border-white/10 shadow-2xl relative">
-        {/* State 1: In Progress */}
         {status === 'processing' && (
-          <ProcessingState
-            progress={progress}
-            message={message}
-            onCancel={handleCancel}
-          />
+          <ProcessingState progress={progress} message={message} onCancel={handleCancel} />
         )}
 
-        {/* State 2: Result Ready */}
         {status === 'done' && result && (
           <div className="space-y-6">
             <ResultDownload result={result} onReset={handleReset} />
 
-            {/* If Color Palette was extracted */}
             {paletteColors.length > 0 && (
               <div className="p-6 rounded-2xl bg-slate-900/80 border border-white/10 space-y-4">
                 <h4 className="text-sm font-semibold text-white">Extracted Color Palette (Click to copy):</h4>
@@ -1209,8 +1453,9 @@ const StandardToolRunner: React.FC<ToolRunnerProps> = ({ tool }) => {
                   {paletteColors.map((col, idx) => (
                     <button
                       key={idx}
+                      type="button"
                       onClick={() => copyToClipboard(col.hex, `hex-${idx}`)}
-                      className="p-3 rounded-xl bg-slate-950/60 border border-white/10 hover:border-blue-500/50 transition flex flex-col items-center gap-2 group text-left w-full"
+                      className="p-3 rounded-xl bg-slate-950/60 border border-white/10 hover:border-blue-500/50 transition flex flex-col items-center gap-2 group text-left w-full cursor-pointer"
                     >
                       <div
                         className="w-full h-12 rounded-lg shadow-inner border border-white/10"
@@ -1224,14 +1469,15 @@ const StandardToolRunner: React.FC<ToolRunnerProps> = ({ tool }) => {
                           <Copy className="w-3.5 h-3.5 text-slate-500 group-hover:text-slate-300" />
                         )}
                       </div>
-                      <span className="text-[10px] text-slate-400 self-start">{col.rgb}</span>
+                      <span className="text-[10px] text-slate-400 self-start">
+                        {col.rgb} • {col.percentage}%
+                      </span>
                     </button>
                   ))}
                 </div>
               </div>
             )}
 
-            {/* If Hashes were computed */}
             {hashes && (
               <div className="p-6 rounded-2xl bg-slate-900/80 border border-white/10 space-y-4 text-left">
                 <h4 className="text-sm font-semibold text-white">Cryptographic Checksums:</h4>
@@ -1246,6 +1492,7 @@ const StandardToolRunner: React.FC<ToolRunnerProps> = ({ tool }) => {
                       <div className="flex items-center gap-2 p-2.5 rounded-xl bg-slate-950/80 border border-white/10 font-mono text-xs text-blue-300 break-all">
                         <span className="flex-1 select-all">{h.val}</span>
                         <button
+                          type="button"
                           onClick={() => copyToClipboard(h.val, `hash-${i}`)}
                           className="p-1.5 rounded-lg bg-white/5 hover:bg-white/10 text-slate-300 transition shrink-0"
                           title="Copy hash"
@@ -1263,7 +1510,6 @@ const StandardToolRunner: React.FC<ToolRunnerProps> = ({ tool }) => {
               </div>
             )}
 
-            {/* If File was Inspected with Hex Viewer */}
             {inspection && (
               <div className="p-6 rounded-2xl bg-slate-900/80 border border-white/10 space-y-4 text-left">
                 <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-white/10">
@@ -1291,14 +1537,14 @@ const StandardToolRunner: React.FC<ToolRunnerProps> = ({ tool }) => {
               </div>
             )}
 
-            {/* If Base64 was generated */}
             {base64Output && (
               <div className="p-6 rounded-2xl bg-slate-900/80 border border-white/10 space-y-4 text-left">
                 <div className="flex items-center justify-between">
                   <h4 className="text-sm font-semibold text-white">Base64 Data URI:</h4>
                   <button
+                    type="button"
                     onClick={() => copyToClipboard(base64Output, 'b64')}
-                    className="px-3 py-1 rounded-lg bg-blue-600 text-white text-xs font-medium flex items-center gap-1.5"
+                    className="px-3 py-1 rounded-lg bg-blue-600 text-white text-xs font-medium flex items-center gap-1.5 cursor-pointer"
                   >
                     {copiedKey === 'b64' ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
                     <span>{copiedKey === 'b64' ? 'Copied!' : 'Copy Data URI'}</span>
@@ -1312,13 +1558,70 @@ const StandardToolRunner: React.FC<ToolRunnerProps> = ({ tool }) => {
                 />
               </div>
             )}
+
+            {convertedDataOutput && (
+              <div className="p-6 rounded-2xl bg-slate-900/80 border border-white/10 space-y-4 text-left">
+                <div className="flex items-center justify-between">
+                  <h4 className="text-sm font-semibold text-white">
+                    Converted {jsonCsvDirection === 'json-to-csv' ? 'CSV' : 'JSON'} Output:
+                  </h4>
+                  <button
+                    type="button"
+                    onClick={() => copyToClipboard(convertedDataOutput, 'conv-data')}
+                    className="px-3 py-1 rounded-lg bg-blue-600 text-white text-xs font-medium flex items-center gap-1.5 cursor-pointer"
+                  >
+                    {copiedKey === 'conv-data' ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+                    <span>{copiedKey === 'conv-data' ? 'Copied!' : 'Copy Output'}</span>
+                  </button>
+                </div>
+                <textarea
+                  readOnly
+                  value={convertedDataOutput}
+                  rows={6}
+                  className="w-full bg-slate-950 p-3 rounded-xl border border-white/10 font-mono text-xs text-slate-300"
+                />
+              </div>
+            )}
+
+            {diffResult && (
+              <div className="p-6 rounded-2xl bg-slate-900/80 border border-white/10 space-y-3 text-left">
+                <div className="flex items-center justify-between">
+                  <h4 className="text-sm font-semibold text-white">Line-by-Line Diff Preview:</h4>
+                  <div className="flex items-center gap-3 text-xs font-mono">
+                    <span className="text-emerald-400">
+                      +{diffResult.filter((l) => l.type === 'add').length} added
+                    </span>
+                    <span className="text-rose-400">
+                      -{diffResult.filter((l) => l.type === 'del').length} removed
+                    </span>
+                  </div>
+                </div>
+                <div className="max-h-72 overflow-y-auto rounded-xl bg-slate-950 border border-white/10 p-3 font-mono text-xs space-y-0.5">
+                  {diffResult.map((line, idx) => (
+                    <div
+                      key={idx}
+                      className={`px-2 py-0.5 rounded whitespace-pre-wrap break-all ${
+                        line.type === 'add'
+                          ? 'bg-emerald-500/15 text-emerald-300'
+                          : line.type === 'del'
+                          ? 'bg-rose-500/15 text-rose-300'
+                          : 'text-slate-400'
+                      }`}
+                    >
+                      <span className="select-none mr-2 opacity-60">
+                        {line.type === 'add' ? '+' : line.type === 'del' ? '-' : ' '}
+                      </span>
+                      {line.text || ' '}
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
           </div>
         )}
 
-        {/* State 3: Interactive Configuration & Upload */}
         {status !== 'processing' && status !== 'done' && (
           <div className="space-y-8">
-            {/* Error banner with Direct Feedback & Fix Request */}
             {error && (
               <div className="space-y-4">
                 <div className="p-4 rounded-xl bg-rose-500/10 border border-rose-500/20 text-rose-400 text-xs sm:text-sm flex items-start gap-3">
@@ -1338,7 +1641,6 @@ const StandardToolRunner: React.FC<ToolRunnerProps> = ({ tool }) => {
               </div>
             )}
 
-            {/* A: For Tools that need file upload */}
             {tool.maxFiles > 0 && (
               <DropZone
                 files={files}
@@ -1349,11 +1651,17 @@ const StandardToolRunner: React.FC<ToolRunnerProps> = ({ tool }) => {
               />
             )}
 
-            {/* B: Customized Options Per Tool */}
             <div className="p-5 sm:p-6 rounded-2xl bg-slate-900/60 border border-white/10 space-y-5 text-left">
-              <div className="flex items-center gap-2 pb-3 border-b border-white/10">
-                <Sliders className="w-4 h-4 text-blue-400" />
-                <h3 className="text-sm font-semibold text-white">Tool Options & Settings</h3>
+              <div className="flex items-center justify-between pb-3 border-b border-white/10">
+                <div className="flex items-center gap-2">
+                  <Sliders className="w-4 h-4 text-blue-400" />
+                  <h3 className="text-sm font-semibold text-white">Tool Options & Settings</h3>
+                </div>
+                {pdfPageCount !== null && (
+                  <span className="text-[11px] font-mono px-2.5 py-0.5 rounded-full bg-blue-500/10 border border-blue-500/25 text-blue-300">
+                    {pdfPageCount} page{pdfPageCount === 1 ? '' : 's'} detected
+                  </span>
+                )}
               </div>
 
               {/* 1. Split PDF Options */}
@@ -1382,7 +1690,7 @@ const StandardToolRunner: React.FC<ToolRunnerProps> = ({ tool }) => {
                   {splitMode === 'range' && (
                     <div>
                       <label className="block text-xs font-medium text-slate-300 mb-1">
-                        Page Range (e.g. 1-3, 5, 8-12):
+                        Page Range (e.g. 1-3, 5, 8-12){pdfPageCount ? ` — Max ${pdfPageCount}` : ''}:
                       </label>
                       <input
                         type="text"
@@ -1407,7 +1715,7 @@ const StandardToolRunner: React.FC<ToolRunnerProps> = ({ tool }) => {
                           key={deg}
                           type="button"
                           onClick={() => setRotateDeg(deg)}
-                          className={`py-2 rounded-xl text-xs font-semibold border transition ${
+                          className={`py-2 rounded-xl text-xs font-semibold border transition cursor-pointer ${
                             rotateDeg === deg
                               ? 'bg-blue-600 border-blue-500 text-white'
                               : 'bg-slate-950 border-white/10 text-slate-400 hover:text-white'
@@ -1504,18 +1812,38 @@ const StandardToolRunner: React.FC<ToolRunnerProps> = ({ tool }) => {
                   </div>
                   <div>
                     <label className="block text-xs font-medium text-slate-300 mb-1">
-                      Angle: {watermarkRotation}°
+                      Angle: {watermarkRotation}° • Font Size: {watermarkFontSize}pt
                     </label>
-                    <input
-                      type="range"
-                      min="0"
-                      max="90"
-                      step="15"
-                      value={watermarkRotation}
-                      onChange={(e) => setWatermarkRotation(parseInt(e.target.value, 10))}
-                      className="w-full accent-blue-500"
-                    />
+                    <div className="grid grid-cols-2 gap-2">
+                      <input
+                        type="range"
+                        min="0"
+                        max="90"
+                        step="15"
+                        value={watermarkRotation}
+                        onChange={(e) => setWatermarkRotation(parseInt(e.target.value, 10))}
+                        className="w-full accent-blue-500"
+                      />
+                      <input
+                        type="range"
+                        min="16"
+                        max="96"
+                        step="4"
+                        value={watermarkFontSize}
+                        onChange={(e) => setWatermarkFontSize(parseInt(e.target.value, 10))}
+                        className="w-full accent-cyan-500"
+                      />
+                    </div>
                   </div>
+                  <label className="flex items-center gap-2 text-xs text-slate-300 cursor-pointer sm:col-span-2">
+                    <input
+                      type="checkbox"
+                      checked={watermarkTiled}
+                      onChange={(e) => setWatermarkTiled(e.target.checked)}
+                      className="rounded text-blue-600"
+                    />
+                    <span>Tile watermark in a repeating pattern across the full page</span>
+                  </label>
                 </div>
               )}
 
@@ -1527,28 +1855,59 @@ const StandardToolRunner: React.FC<ToolRunnerProps> = ({ tool }) => {
                     <select
                       value={pageNumberPos}
                       onChange={(e) =>
-                        setPageNumberPos(e.target.value as 'bottom-center' | 'bottom-right' | 'top-right')
+                        setPageNumberPos(
+                          e.target.value as
+                            | 'bottom-center'
+                            | 'bottom-right'
+                            | 'bottom-left'
+                            | 'top-right'
+                            | 'top-center'
+                            | 'top-left'
+                        )
                       }
                       className="w-full bg-slate-950 px-3 py-2 rounded-xl border border-white/15 text-xs text-white"
                     >
                       <option value="bottom-center">Bottom Center</option>
                       <option value="bottom-right">Bottom Right</option>
+                      <option value="bottom-left">Bottom Left</option>
+                      <option value="top-center">Top Center</option>
                       <option value="top-right">Top Right</option>
+                      <option value="top-left">Top Left</option>
                     </select>
                   </div>
                   <div>
                     <label className="block text-xs font-medium text-slate-300 mb-1">Format:</label>
                     <select
                       value={pageNumberFormat}
-                      onChange={(e) =>
-                        setPageNumberFormat(e.target.value as 'Page X of Y' | 'X / Y' | 'X')
-                      }
+                      onChange={(e) => setPageNumberFormat(e.target.value as 'Page X of Y' | 'X / Y' | 'X')}
                       className="w-full bg-slate-950 px-3 py-2 rounded-xl border border-white/15 text-xs text-white"
                     >
                       <option value="Page X of Y">Page X of Y</option>
                       <option value="X / Y">X / Y</option>
                       <option value="X">Simple Number (X)</option>
                     </select>
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-slate-300 mb-1">Starting Number:</label>
+                    <input
+                      type="number"
+                      min="1"
+                      value={pageNumberStart}
+                      onChange={(e) => setPageNumberStart(Math.max(1, parseInt(e.target.value, 10) || 1))}
+                      className="w-full bg-slate-950 px-3 py-2 rounded-xl border border-white/15 text-xs text-white"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-slate-300 mb-1">Font Size: {pageNumberSize}pt</label>
+                    <input
+                      type="range"
+                      min="8"
+                      max="18"
+                      step="1"
+                      value={pageNumberSize}
+                      onChange={(e) => setPageNumberSize(parseInt(e.target.value, 10))}
+                      className="w-full accent-blue-500 mt-2"
+                    />
                   </div>
                 </div>
               )}
@@ -1557,115 +1916,193 @@ const StandardToolRunner: React.FC<ToolRunnerProps> = ({ tool }) => {
               {tool.id === 'remove-pages-pdf' && (
                 <div>
                   <label className="block text-xs font-medium text-slate-300 mb-1">
-                    Page numbers to delete (comma separated, e.g. 2, 4, 7):
+                    Pages or ranges to delete (e.g. 2, 4-6, 9){pdfPageCount ? ` — Total ${pdfPageCount} pages` : ''}:
                   </label>
                   <input
                     type="text"
                     value={pagesToRemoveStr}
                     onChange={(e) => setPagesToRemoveStr(e.target.value)}
                     className="w-full bg-slate-950 px-3 py-2 rounded-xl border border-white/15 text-xs text-white"
-                    placeholder="2, 4"
+                    placeholder="2, 4-6"
                   />
                 </div>
               )}
 
               {/* 6. Metadata Editor */}
               {tool.id === 'pdf-metadata' && (
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                  <div>
-                    <label className="block text-xs font-medium text-slate-300 mb-1">Document Title:</label>
-                    <input
-                      type="text"
-                      value={metaTitle}
-                      onChange={(e) => setMetaTitle(e.target.value)}
-                      className="w-full bg-slate-950 px-3 py-2 rounded-xl border border-white/15 text-xs text-white"
-                      placeholder="My Document"
-                    />
+                <div className="space-y-4">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                    <div>
+                      <label className="block text-xs font-medium text-slate-300 mb-1">Document Title:</label>
+                      <input
+                        type="text"
+                        disabled={metaWipeAll}
+                        value={metaTitle}
+                        onChange={(e) => setMetaTitle(e.target.value)}
+                        className="w-full bg-slate-950 px-3 py-2 rounded-xl border border-white/15 text-xs text-white disabled:opacity-40"
+                        placeholder="My Document"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-medium text-slate-300 mb-1">Author Name:</label>
+                      <input
+                        type="text"
+                        disabled={metaWipeAll}
+                        value={metaAuthor}
+                        onChange={(e) => setMetaAuthor(e.target.value)}
+                        className="w-full bg-slate-950 px-3 py-2 rounded-xl border border-white/15 text-xs text-white disabled:opacity-40"
+                        placeholder="Jane Doe"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-medium text-slate-300 mb-1">Subject:</label>
+                      <input
+                        type="text"
+                        disabled={metaWipeAll}
+                        value={metaSubject}
+                        onChange={(e) => setMetaSubject(e.target.value)}
+                        className="w-full bg-slate-950 px-3 py-2 rounded-xl border border-white/15 text-xs text-white disabled:opacity-40"
+                        placeholder="Document subject"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-medium text-slate-300 mb-1">Keywords (comma separated):</label>
+                      <input
+                        type="text"
+                        disabled={metaWipeAll}
+                        value={metaKeywords}
+                        onChange={(e) => setMetaKeywords(e.target.value)}
+                        className="w-full bg-slate-950 px-3 py-2 rounded-xl border border-white/15 text-xs text-white disabled:opacity-40"
+                        placeholder="invoice, 2026, finance"
+                      />
+                    </div>
                   </div>
-                  <div>
-                    <label className="block text-xs font-medium text-slate-300 mb-1">Author Name:</label>
+                  <label className="flex items-center gap-2 text-xs text-rose-300 cursor-pointer">
                     <input
-                      type="text"
-                      value={metaAuthor}
-                      onChange={(e) => setMetaAuthor(e.target.value)}
-                      className="w-full bg-slate-950 px-3 py-2 rounded-xl border border-white/15 text-xs text-white"
-                      placeholder="Jane Doe"
+                      type="checkbox"
+                      checked={metaWipeAll}
+                      onChange={(e) => setMetaWipeAll(e.target.checked)}
+                      className="rounded text-rose-500"
                     />
-                  </div>
+                    <span>Wipe ALL metadata tags (Title, Author, Subject, Keywords, Creator, Producer)</span>
+                  </label>
                 </div>
               )}
 
               {/* 7. Images to PDF / Camera Scan to PDF */}
               {(tool.id === 'images-to-pdf' || tool.id === 'scan-to-pdf') && (
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-                  <div>
-                    <label className="block text-xs font-medium text-slate-300 mb-1">Page / Paper Size:</label>
-                    <select
-                      value={imgPdfSize}
-                      onChange={(e) => setImgPdfSize(e.target.value as 'fit' | 'a4' | 'letter')}
-                      className="w-full bg-slate-950 px-3 py-2 rounded-xl border border-white/15 text-xs text-white"
-                    >
-                      <option value="fit">Fit to Image (Borderless / Exact Image)</option>
-                      <option value="a4">A4 Standard</option>
-                      <option value="letter">US Letter</option>
-                    </select>
+                <div className="space-y-4">
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                    <div>
+                      <label className="block text-xs font-medium text-slate-300 mb-1">Page / Paper Size:</label>
+                      <select
+                        value={imgPdfSize}
+                        onChange={(e) => setImgPdfSize(e.target.value as 'fit' | 'a4' | 'letter')}
+                        className="w-full bg-slate-950 px-3 py-2 rounded-xl border border-white/15 text-xs text-white"
+                      >
+                        <option value="fit">Fit to Image (Borderless)</option>
+                        <option value="a4">A4 Standard</option>
+                        <option value="letter">US Letter</option>
+                      </select>
+                    </div>
+                    <div>
+                      <label className="block text-xs font-medium text-slate-300 mb-1">Margins:</label>
+                      <select
+                        value={imgPdfMargin}
+                        onChange={(e) => setImgPdfMargin(parseInt(e.target.value, 10))}
+                        className="w-full bg-slate-950 px-3 py-2 rounded-xl border border-white/15 text-xs text-white"
+                      >
+                        <option value="0">No Margins (Borderless)</option>
+                        <option value="10">Small Margin (10 pt)</option>
+                        <option value="20">Standard Margin (20 pt)</option>
+                      </select>
+                    </div>
+                    <div>
+                      <label className="block text-xs font-medium text-slate-300 mb-1">Orientation:</label>
+                      <select
+                        value={imgPdfOrientation}
+                        disabled={imgPdfSize === 'fit'}
+                        onChange={(e) =>
+                          setImgPdfOrientation(e.target.value as 'portrait' | 'landscape' | 'auto')
+                        }
+                        className="w-full bg-slate-950 px-3 py-2 rounded-xl border border-white/15 text-xs text-white disabled:opacity-40"
+                      >
+                        <option value="auto">Auto-detect per image</option>
+                        <option value="portrait">Portrait</option>
+                        <option value="landscape">Landscape</option>
+                      </select>
+                    </div>
                   </div>
-                  <div>
-                    <label className="block text-xs font-medium text-slate-300 mb-1">Margins:</label>
-                    <select
-                      value={imgPdfMargin}
-                      onChange={(e) => setImgPdfMargin(parseInt(e.target.value, 10))}
-                      className="w-full bg-slate-950 px-3 py-2 rounded-xl border border-white/15 text-xs text-white"
-                    >
-                      <option value="0">No Margins (Borderless - Just Image)</option>
-                      <option value="10">Small Margin (10 pt)</option>
-                      <option value="20">Standard Margin (20 pt)</option>
-                    </select>
-                  </div>
-                  <div>
-                    <label className="block text-xs font-medium text-slate-300 mb-1">Orientation:</label>
-                    <select
-                      value={imgPdfOrientation}
-                      disabled={imgPdfSize === 'fit'}
-                      onChange={(e) =>
-                        setImgPdfOrientation(e.target.value as 'portrait' | 'landscape' | 'auto')
-                      }
-                      className="w-full bg-slate-950 px-3 py-2 rounded-xl border border-white/15 text-xs text-white disabled:opacity-40"
-                    >
-                      <option value="auto">Auto-detect per image</option>
-                      <option value="portrait">Portrait</option>
-                      <option value="landscape">Landscape</option>
-                    </select>
-                  </div>
+                  {tool.id === 'scan-to-pdf' && (
+                    <label className="flex items-center gap-2 text-xs text-slate-300 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={scanEnhance}
+                        onChange={(e) => setScanEnhance(e.target.checked)}
+                        className="rounded text-emerald-500"
+                      />
+                      <span>Document Clarity Boost (Auto-contrast &amp; clean paper brightness)</span>
+                    </label>
+                  )}
                 </div>
               )}
 
               {/* Lock PDF */}
               {tool.id === 'lock-pdf' && (
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                  <div>
-                    <label className="block text-xs font-medium text-slate-300 mb-1">Set Password:</label>
-                    <input
-                      type="password"
-                      value={pdfPassword}
-                      onChange={(e) => setPdfPassword(e.target.value)}
-                      className="w-full bg-slate-950 px-3 py-2 rounded-xl border border-white/15 text-xs text-white"
-                      placeholder="Enter strong password"
-                    />
+                <div className="space-y-4">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                    <button
+                      type="button"
+                      onClick={() => setLockMode('standard-pdf')}
+                      className={`p-3 rounded-xl border text-left transition cursor-pointer ${
+                        lockMode === 'standard-pdf'
+                          ? 'bg-blue-600/20 border-blue-500 text-white'
+                          : 'bg-slate-950 border-white/10 text-slate-400 hover:text-white'
+                      }`}
+                    >
+                      <div className="text-xs font-bold">Standard Password PDF (.pdf)</div>
+                      <div className="text-[10px] text-slate-400 mt-0.5">
+                        Opens natively in Chrome, Safari, Preview &amp; Adobe Reader with password prompt
+                      </div>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setLockMode('vault')}
+                      className={`p-3 rounded-xl border text-left transition cursor-pointer ${
+                        lockMode === 'vault'
+                          ? 'bg-purple-600/20 border-purple-500 text-white'
+                          : 'bg-slate-950 border-white/10 text-slate-400 hover:text-white'
+                      }`}
+                    >
+                      <div className="text-xs font-bold">AES-256-GCM Vault (.fileforge)</div>
+                      <div className="text-[10px] text-slate-400 mt-0.5">
+                        Military-grade sealed container unlocked via FileForge Unlock PDF
+                      </div>
+                    </button>
                   </div>
-                  <div>
-                    <label className="block text-xs font-medium text-slate-300 mb-1">Confirm Password:</label>
-                    <input
-                      type="password"
-                      value={pdfPasswordConfirm}
-                      onChange={(e) => setPdfPasswordConfirm(e.target.value)}
-                      className="w-full bg-slate-950 px-3 py-2 rounded-xl border border-white/15 text-xs text-white"
-                      placeholder="Repeat password"
-                    />
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                    <div>
+                      <label className="block text-xs font-medium text-slate-300 mb-1">Set Password:</label>
+                      <input
+                        type="password"
+                        value={pdfPassword}
+                        onChange={(e) => setPdfPassword(e.target.value)}
+                        className="w-full bg-slate-950 px-3 py-2 rounded-xl border border-white/15 text-xs text-white"
+                        placeholder="Enter strong password"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-medium text-slate-300 mb-1">Confirm Password:</label>
+                      <input
+                        type="password"
+                        value={pdfPasswordConfirm}
+                        onChange={(e) => setPdfPasswordConfirm(e.target.value)}
+                        className="w-full bg-slate-950 px-3 py-2 rounded-xl border border-white/15 text-xs text-white"
+                        placeholder="Repeat password"
+                      />
+                    </div>
                   </div>
-                  <p className="text-[11px] text-slate-400 sm:col-span-2">
-                    Files are encrypted using standard AES-256-GCM. Without this password, the file cannot be opened.
-                  </p>
                 </div>
               )}
 
@@ -1673,17 +2110,17 @@ const StandardToolRunner: React.FC<ToolRunnerProps> = ({ tool }) => {
               {tool.id === 'unlock-pdf' && (
                 <div className="space-y-2">
                   <label className="block text-xs font-medium text-slate-300">
-                    Password (leave blank if stripping printing/copying permission restrictions):
+                    Password (required for open-locked PDFs &amp; .fileforge vaults; leave blank for owner/print-restricted PDFs):
                   </label>
                   <input
                     type="password"
                     value={pdfPassword}
                     onChange={(e) => setPdfPassword(e.target.value)}
                     className="w-full bg-slate-950 px-3 py-2 rounded-xl border border-white/15 text-xs text-white"
-                    placeholder="Enter document password (optional)"
+                    placeholder="Enter document password (if required)"
                   />
                   <p className="text-[11px] text-slate-400">
-                    Removes password prompts and eliminates print/copy permissions lock permanently.
+                    Decrypts password-protected PDFs and removes print/copy locks 100% locally.
                   </p>
                 </div>
               )}
@@ -1701,30 +2138,43 @@ const StandardToolRunner: React.FC<ToolRunnerProps> = ({ tool }) => {
 
               {/* PDF to Images */}
               {tool.id === 'pdf-to-images' && (
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                  <div>
-                    <label className="block text-xs font-medium text-slate-300 mb-1">Image Format:</label>
-                    <select
-                      value={pdfToImgFormat}
-                      onChange={(e) => setPdfToImgFormat(e.target.value as 'image/png' | 'image/jpeg')}
-                      className="w-full bg-slate-950 px-3 py-2 rounded-xl border border-white/15 text-xs text-white"
-                    >
-                      <option value="image/png">PNG (Lossless, High Detail)</option>
-                      <option value="image/jpeg">JPG (Compact File Size)</option>
-                    </select>
+                <div className="space-y-3">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                    <div>
+                      <label className="block text-xs font-medium text-slate-300 mb-1">Image Format:</label>
+                      <select
+                        value={pdfToImgFormat}
+                        onChange={(e) => setPdfToImgFormat(e.target.value as 'image/png' | 'image/jpeg')}
+                        className="w-full bg-slate-950 px-3 py-2 rounded-xl border border-white/15 text-xs text-white"
+                      >
+                        <option value="image/png">PNG (Lossless, Sharp Text)</option>
+                        <option value="image/jpeg">JPG (Compact File Size)</option>
+                      </select>
+                    </div>
+                    <div>
+                      <label className="block text-xs font-medium text-slate-300 mb-1">Resolution Scale:</label>
+                      <select
+                        value={pdfToImgDpi}
+                        onChange={(e) => setPdfToImgDpi(parseInt(e.target.value, 10))}
+                        className="w-full bg-slate-950 px-3 py-2 rounded-xl border border-white/15 text-xs text-white"
+                      >
+                        <option value="1">1x Standard (72 DPI)</option>
+                        <option value="2">2x Crisp Retina (144 DPI)</option>
+                        <option value="3">3x Ultra HD (216 DPI)</option>
+                      </select>
+                    </div>
                   </div>
-                  <div>
-                    <label className="block text-xs font-medium text-slate-300 mb-1">Resolution Scale:</label>
-                    <select
-                      value={pdfToImgDpi}
-                      onChange={(e) => setPdfToImgDpi(parseInt(e.target.value, 10))}
-                      className="w-full bg-slate-950 px-3 py-2 rounded-xl border border-white/15 text-xs text-white"
-                    >
-                      <option value="1">1x Standard (Web 72 DPI)</option>
-                      <option value="2">2x Crisp Retina (144 DPI)</option>
-                      <option value="3">3x Ultra High Definition (216 DPI)</option>
-                    </select>
-                  </div>
+                  {pdfToImgFormat === 'image/png' && (
+                    <label className="flex items-center gap-2 text-xs text-slate-300 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={pdfToImgTransparent}
+                        onChange={(e) => setPdfToImgTransparent(e.target.checked)}
+                        className="rounded text-blue-600"
+                      />
+                      <span>Preserve transparent background (uncheck for clean white paper background)</span>
+                    </label>
+                  )}
                 </div>
               )}
 
@@ -1734,17 +2184,17 @@ const StandardToolRunner: React.FC<ToolRunnerProps> = ({ tool }) => {
                   <label className="block text-xs font-medium text-slate-300">Aspect Ratio Preset:</label>
                   <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
                     {[
-                      { id: 'free', label: 'Freeform / Auto' },
                       { id: '1:1', label: '1:1 Square' },
                       { id: '16:9', label: '16:9 Wide' },
                       { id: '4:3', label: '4:3 Standard' },
                       { id: '9:16', label: '9:16 Story/Reel' },
+                      { id: 'free', label: 'Original / Full' },
                     ].map((asp) => (
                       <button
                         key={asp.id}
                         type="button"
                         onClick={() => setCropAspect(asp.id as 'free' | '1:1' | '16:9' | '4:3' | '9:16')}
-                        className={`py-2 rounded-xl text-xs font-semibold border transition ${
+                        className={`py-2 rounded-xl text-xs font-semibold border transition cursor-pointer ${
                           cropAspect === asp.id
                             ? 'bg-blue-600 border-blue-500 text-white'
                             : 'bg-slate-950 border-white/10 text-slate-400 hover:text-white'
@@ -1754,9 +2204,6 @@ const StandardToolRunner: React.FC<ToolRunnerProps> = ({ tool }) => {
                       </button>
                     ))}
                   </div>
-                  <p className="text-[11px] text-slate-400">
-                    Auto-centers the crop frame according to your selected aspect ratio.
-                  </p>
                 </div>
               )}
 
@@ -1765,7 +2212,7 @@ const StandardToolRunner: React.FC<ToolRunnerProps> = ({ tool }) => {
                 <div className="p-4 rounded-xl bg-slate-950/60 border border-white/10 space-y-1">
                   <h4 className="text-xs font-semibold text-white">Monochrome Black & White Optimization</h4>
                   <p className="text-[11px] text-slate-400">
-                    Converts colored artwork, headers, diagrams, and text into clean grayscale for ink-saving printing and smaller file footprints.
+                    Converts colored artwork, headers, diagrams, and text into clean grayscale off-thread using Web Workers.
                   </p>
                 </div>
               )}
@@ -1773,16 +2220,16 @@ const StandardToolRunner: React.FC<ToolRunnerProps> = ({ tool }) => {
               {/* Compress PDF & Compress Image Options */}
               {(tool.id === 'compress-pdf' || tool.id === 'compress-image') && (
                 <div className="space-y-3.5 p-4 rounded-2xl bg-slate-950/70 border border-white/10">
-                  <div className="flex items-center justify-between">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
                     <span className="text-xs font-semibold text-white flex items-center gap-1.5">
                       <Sparkles className="w-3.5 h-3.5 text-emerald-400" />
-                      Target File Size
+                      Compression Mode
                     </span>
                     <div className="flex bg-slate-900 p-0.5 rounded-lg border border-white/10 text-[11px]">
                       <button
                         type="button"
                         onClick={() => setCompressMode('target')}
-                        className={`px-2.5 py-1 rounded-md font-medium transition ${
+                        className={`px-2.5 py-1 rounded-md font-medium transition cursor-pointer ${
                           compressMode === 'target'
                             ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/30'
                             : 'text-slate-400 hover:text-white'
@@ -1793,29 +2240,46 @@ const StandardToolRunner: React.FC<ToolRunnerProps> = ({ tool }) => {
                       <button
                         type="button"
                         onClick={() => setCompressMode('quality')}
-                        className={`px-2.5 py-1 rounded-md font-medium transition ${
+                        className={`px-2.5 py-1 rounded-md font-medium transition cursor-pointer ${
                           compressMode === 'quality'
                             ? 'bg-blue-600/30 text-blue-300 border border-blue-500/30'
                             : 'text-slate-400 hover:text-white'
                         }`}
                       >
-                        Quality %
+                        {tool.id === 'compress-pdf' ? 'Vector Preserving' : 'Quality %'}
                       </button>
                     </div>
                   </div>
 
+                  {tool.id === 'compress-image' && (
+                    <div className="flex items-center justify-between gap-2 text-xs">
+                      <label className="text-slate-300 font-medium">Output Format:</label>
+                      <select
+                        value={compressImgFormat}
+                        onChange={(e) =>
+                          setCompressImgFormat(e.target.value as 'auto' | 'image/webp' | 'image/jpeg' | 'image/png')
+                        }
+                        className="bg-slate-900 px-3 py-1.5 rounded-lg border border-white/15 text-xs text-white"
+                      >
+                        <option value="auto">Auto (Optimal per file)</option>
+                        <option value="image/webp">WebP (Smallest size)</option>
+                        <option value="image/jpeg">JPEG (Universal compatibility)</option>
+                        <option value="image/png">PNG (Lossless transparency)</option>
+                      </select>
+                    </div>
+                  )}
+
                   {compressMode === 'target' ? (
                     <div className="space-y-4">
-                      {/* Exact Target KB Header & Manual Input */}
                       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-slate-900/80 p-3 rounded-xl border border-white/10">
                         <div>
                           <div className="text-xs font-semibold text-white flex items-center gap-1.5">
-                            <span>Exact Target Compression:</span>
+                            <span>Target Limit:</span>
                             <span className="text-emerald-400 font-mono text-sm font-bold">{targetKb} KB</span>
                             <span className="text-[10px] text-slate-400">({(targetKb / 1024).toFixed(2)} MB)</span>
                           </div>
                           <p className="text-[10px] text-slate-400 mt-0.5">
-                            Precision calibration dynamically hits your exact target KB with sharp text and zero-blur rendering.
+                            Preserves crisp vector text first when possible, then auto-calibrates DPI to fit strictly under {targetKb} KB.
                           </p>
                         </div>
                         <div className="flex items-center gap-2">
@@ -1825,11 +2289,19 @@ const StandardToolRunner: React.FC<ToolRunnerProps> = ({ tool }) => {
                             min="30"
                             max="50000"
                             step="10"
-                            value={targetKb}
+                            value={targetKbInput}
                             onChange={(e) => {
-                              const val = Math.max(30, parseInt(e.target.value, 10) || 30);
-                              setTargetKb(val);
+                              const raw = e.target.value;
+                              setTargetKbInput(raw);
+                              const parsed = parseInt(raw, 10);
+                              if (!Number.isNaN(parsed) && parsed >= 30) {
+                                setTargetKb(Math.min(50000, parsed));
+                              }
                               setTargetPreset('custom');
+                            }}
+                            onBlur={() => {
+                              const parsed = parseInt(targetKbInput, 10);
+                              applyTargetKb(Number.isNaN(parsed) ? 30 : parsed, 'custom');
                             }}
                             className="w-24 bg-slate-950 px-2.5 py-1.5 rounded-lg border border-white/20 text-xs text-white font-mono font-bold focus:border-emerald-500 focus:outline-none"
                           />
@@ -1837,7 +2309,6 @@ const StandardToolRunner: React.FC<ToolRunnerProps> = ({ tool }) => {
                         </div>
                       </div>
 
-                      {/* Interactive Slider */}
                       <div className="space-y-1.5 px-1">
                         <div className="flex justify-between text-[11px] text-slate-400">
                           <span>50 KB (High Shrink)</span>
@@ -1851,15 +2322,12 @@ const StandardToolRunner: React.FC<ToolRunnerProps> = ({ tool }) => {
                           step="5"
                           value={Math.min(targetKb, 2000)}
                           onChange={(e) => {
-                            const val = parseInt(e.target.value, 10);
-                            setTargetKb(val);
-                            setTargetPreset('custom');
+                            applyTargetKb(parseInt(e.target.value, 10), 'custom');
                           }}
                           className="w-full accent-emerald-500 cursor-pointer"
                         />
                       </div>
 
-                      {/* Quick Presets */}
                       <div>
                         <span className="text-[10px] font-semibold tracking-wider uppercase text-slate-400 block mb-1.5">
                           Quick Presets
@@ -1877,11 +2345,8 @@ const StandardToolRunner: React.FC<ToolRunnerProps> = ({ tool }) => {
                             <button
                               key={preset.id}
                               type="button"
-                              onClick={() => {
-                                setTargetPreset(preset.id as TargetPreset);
-                                setTargetKb(preset.kb);
-                              }}
-                              className={`p-2 rounded-xl border text-center transition flex flex-col items-center justify-center ${
+                              onClick={() => applyTargetKb(preset.kb, preset.id as TargetPreset)}
+                              className={`p-2 rounded-xl border text-center transition flex flex-col items-center justify-center cursor-pointer ${
                                 targetPreset === preset.id || targetKb === preset.kb
                                   ? 'bg-emerald-500/20 border-emerald-500 text-white shadow-lg shadow-emerald-500/10'
                                   : 'bg-slate-900/60 border-white/10 text-slate-400 hover:text-white hover:border-white/20'
@@ -1896,11 +2361,13 @@ const StandardToolRunner: React.FC<ToolRunnerProps> = ({ tool }) => {
 
                       <div className="flex items-center justify-between text-[11px] pt-1.5 border-t border-white/5">
                         <span className="text-slate-400">
-                          {files[0] ? `Original: ${(files[0].size / 1024).toFixed(0)} KB (${(files[0].size / (1024 * 1024)).toFixed(2)} MB)` : 'Resolution Guarantee:'}
+                          {files[0]
+                            ? `Original: ${(files[0].size / 1024).toFixed(0)} KB (${(files[0].size / (1024 * 1024)).toFixed(2)} MB)`
+                            : 'Multi-pass verification:'}
                         </span>
                         <span className="text-emerald-400 font-medium flex items-center gap-1">
                           <Check className="w-3.5 h-3.5" />
-                          Calibrated for exact {targetKb} KB (Sharp Text, Zero-Blur)
+                          Strictly capped under {targetKb} KB
                         </span>
                       </div>
                     </div>
@@ -1921,6 +2388,12 @@ const StandardToolRunner: React.FC<ToolRunnerProps> = ({ tool }) => {
                         onChange={(e) => setImgQuality(parseInt(e.target.value, 10))}
                         className="w-full accent-emerald-500"
                       />
+                      {tool.id === 'compress-pdf' && (
+                        <p className="text-[10px] text-slate-400 mt-1.5 flex items-center gap-1">
+                          <Info className="w-3 h-3 text-blue-400" />
+                          Optimizes embedded images &amp; stream objects while keeping 100% selectable vector text.
+                        </p>
+                      )}
                     </div>
                   )}
                 </div>
@@ -1961,25 +2434,32 @@ const StandardToolRunner: React.FC<ToolRunnerProps> = ({ tool }) => {
               {/* 10. Resize Image */}
               {tool.id === 'resize-image' && (
                 <div className="space-y-4">
-                  <div className="flex gap-4">
-                    <label className="flex items-center gap-2 text-xs text-slate-300 cursor-pointer">
-                      <input
-                        type="radio"
-                        checked={resizeMode === 'percent'}
-                        onChange={() => setResizeMode('percent')}
-                        className="text-blue-600"
-                      />
-                      <span>Percentage Scale</span>
-                    </label>
-                    <label className="flex items-center gap-2 text-xs text-slate-300 cursor-pointer">
-                      <input
-                        type="radio"
-                        checked={resizeMode === 'exact'}
-                        onChange={() => setResizeMode('exact')}
-                        className="text-blue-600"
-                      />
-                      <span>Exact Pixels (W x H)</span>
-                    </label>
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex gap-4">
+                      <label className="flex items-center gap-2 text-xs text-slate-300 cursor-pointer">
+                        <input
+                          type="radio"
+                          checked={resizeMode === 'percent'}
+                          onChange={() => setResizeMode('percent')}
+                          className="text-blue-600"
+                        />
+                        <span>Percentage Scale</span>
+                      </label>
+                      <label className="flex items-center gap-2 text-xs text-slate-300 cursor-pointer">
+                        <input
+                          type="radio"
+                          checked={resizeMode === 'exact'}
+                          onChange={() => setResizeMode('exact')}
+                          className="text-blue-600"
+                        />
+                        <span>Exact Pixels (W x H)</span>
+                      </label>
+                    </div>
+                    {imageOrigDims && (
+                      <span className="text-[11px] font-mono text-slate-400">
+                        Original: {imageOrigDims.width} × {imageOrigDims.height}px
+                      </span>
+                    )}
                   </div>
 
                   {resizeMode === 'percent' ? (
@@ -1998,27 +2478,98 @@ const StandardToolRunner: React.FC<ToolRunnerProps> = ({ tool }) => {
                       />
                     </div>
                   ) : (
-                    <div className="grid grid-cols-2 gap-3">
-                      <div>
-                        <label className="block text-xs font-medium text-slate-300 mb-1">Width (px):</label>
-                        <input
-                          type="number"
-                          value={resizeWidth}
-                          onChange={(e) => setResizeWidth(parseInt(e.target.value, 10) || 0)}
-                          className="w-full bg-slate-950 px-3 py-2 rounded-xl border border-white/15 text-xs text-white"
-                        />
+                    <div className="space-y-3">
+                      <div className="grid grid-cols-2 gap-3">
+                        <div>
+                          <label className="block text-xs font-medium text-slate-300 mb-1">Width (px):</label>
+                          <input
+                            type="number"
+                            min="1"
+                            value={resizeWidth}
+                            onChange={(e) => {
+                              const nextW = Math.max(1, parseInt(e.target.value, 10) || 1);
+                              setResizeWidth(nextW);
+                              if (maintainAspect && imageOrigDims) {
+                                setResizeHeight(Math.max(1, Math.round((nextW * imageOrigDims.height) / imageOrigDims.width)));
+                              }
+                            }}
+                            className="w-full bg-slate-950 px-3 py-2 rounded-xl border border-white/15 text-xs text-white"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-xs font-medium text-slate-300 mb-1">Height (px):</label>
+                          <input
+                            type="number"
+                            min="1"
+                            value={resizeHeight}
+                            onChange={(e) => {
+                              const nextH = Math.max(1, parseInt(e.target.value, 10) || 1);
+                              setResizeHeight(nextH);
+                              if (maintainAspect && imageOrigDims) {
+                                setResizeWidth(Math.max(1, Math.round((nextH * imageOrigDims.width) / imageOrigDims.height)));
+                              }
+                            }}
+                            className="w-full bg-slate-950 px-3 py-2 rounded-xl border border-white/15 text-xs text-white"
+                          />
+                        </div>
                       </div>
-                      <div>
-                        <label className="block text-xs font-medium text-slate-300 mb-1">Height (px):</label>
+                      <label className="flex items-center gap-2 text-xs text-slate-300 cursor-pointer">
                         <input
-                          type="number"
-                          value={resizeHeight}
-                          onChange={(e) => setResizeHeight(parseInt(e.target.value, 10) || 0)}
-                          className="w-full bg-slate-950 px-3 py-2 rounded-xl border border-white/15 text-xs text-white"
+                          type="checkbox"
+                          checked={maintainAspect}
+                          onChange={(e) => setMaintainAspect(e.target.checked)}
+                          className="rounded text-blue-600"
                         />
-                      </div>
+                        <span>Lock Aspect Ratio</span>
+                      </label>
                     </div>
                   )}
+                </div>
+              )}
+
+              {/* SVG to PNG Scale Selector */}
+              {tool.id === 'svg-to-png' && (
+                <div>
+                  <label className="block text-xs font-medium text-slate-300 mb-2">Retina Output Scale:</label>
+                  <div className="grid grid-cols-3 gap-2">
+                    {[1, 2, 4].map((sc) => (
+                      <button
+                        key={sc}
+                        type="button"
+                        onClick={() => setSvgScale(sc)}
+                        className={`py-2 rounded-xl text-xs font-semibold border transition cursor-pointer ${
+                          svgScale === sc
+                            ? 'bg-blue-600 border-blue-500 text-white'
+                            : 'bg-slate-950 border-white/10 text-slate-400 hover:text-white'
+                        }`}
+                      >
+                        {sc}x {sc === 1 ? '(Standard)' : sc === 2 ? '(Retina)' : '(Ultra HD)'}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {/* Excel to CSV Sheet Picker */}
+              {tool.id === 'excel-to-csv' && excelSheets.length > 0 && (
+                <div>
+                  <label className="block text-xs font-medium text-slate-300 mb-1">
+                    Select Worksheet ({excelSheets.length} found):
+                  </label>
+                  <select
+                    value={excelSheetChoice === 'all' ? 'all' : String(excelSheetChoice)}
+                    onChange={(e) =>
+                      setExcelSheetChoice(e.target.value === 'all' ? 'all' : parseInt(e.target.value, 10))
+                    }
+                    className="w-full bg-slate-950 px-3 py-2 rounded-xl border border-white/15 text-xs text-white"
+                  >
+                    {excelSheets.map((name, idx) => (
+                      <option key={idx} value={idx}>
+                        Sheet {idx + 1}: {name}
+                      </option>
+                    ))}
+                    {excelSheets.length > 1 && <option value="all">All Sheets (Export as ZIP)</option>}
+                  </select>
                 </div>
               )}
 
@@ -2037,7 +2588,7 @@ const StandardToolRunner: React.FC<ToolRunnerProps> = ({ tool }) => {
                         key={f.id}
                         type="button"
                         onClick={() => setFilterType(f.id as 'grayscale' | 'sepia' | 'invert' | 'noir')}
-                        className={`py-2 rounded-xl text-xs font-semibold border transition ${
+                        className={`py-2 rounded-xl text-xs font-semibold border transition cursor-pointer ${
                           filterType === f.id
                             ? 'bg-blue-600 border-blue-500 text-white'
                             : 'bg-slate-950 border-white/10 text-slate-400 hover:text-white'
@@ -2092,14 +2643,52 @@ const StandardToolRunner: React.FC<ToolRunnerProps> = ({ tool }) => {
 
               {/* 13. Text to PDF */}
               {tool.id === 'text-to-pdf' && (
-                <div>
-                  <label className="block text-xs font-medium text-slate-300 mb-1">Text Content:</label>
-                  <textarea
-                    rows={6}
-                    value={plainTextInput}
-                    onChange={(e) => setPlainTextInput(e.target.value)}
-                    className="w-full bg-slate-950 p-3 rounded-xl border border-white/15 text-xs text-white font-mono"
-                  />
+                <div className="space-y-4">
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                    <div>
+                      <label className="block text-xs font-medium text-slate-300 mb-1">Font Family:</label>
+                      <select
+                        value={textFontFamily}
+                        onChange={(e) =>
+                          setTextFontFamily(e.target.value as 'Helvetica' | 'Courier' | 'TimesRoman')
+                        }
+                        className="w-full bg-slate-950 px-3 py-2 rounded-xl border border-white/15 text-xs text-white"
+                      >
+                        <option value="Helvetica">Helvetica (Sans-serif)</option>
+                        <option value="Courier">Courier (Monospace)</option>
+                        <option value="TimesRoman">Times Roman (Serif)</option>
+                      </select>
+                    </div>
+                    <div>
+                      <label className="block text-xs font-medium text-slate-300 mb-1">Font Size: {textFontSize}pt</label>
+                      <input
+                        type="range"
+                        min="8"
+                        max="16"
+                        value={textFontSize}
+                        onChange={(e) => setTextFontSize(parseInt(e.target.value, 10))}
+                        className="w-full accent-blue-500 mt-2"
+                      />
+                    </div>
+                    <label className="flex items-center gap-2 text-xs text-slate-300 cursor-pointer sm:pt-5">
+                      <input
+                        type="checkbox"
+                        checked={textLineNumbers}
+                        onChange={(e) => setTextLineNumbers(e.target.checked)}
+                        className="rounded text-blue-600"
+                      />
+                      <span>Include Line Numbers</span>
+                    </label>
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-slate-300 mb-1">Text Content:</label>
+                    <textarea
+                      rows={6}
+                      value={plainTextInput}
+                      onChange={(e) => setPlainTextInput(e.target.value)}
+                      className="w-full bg-slate-950 p-3 rounded-xl border border-white/15 text-xs text-white font-mono"
+                    />
+                  </div>
                 </div>
               )}
 
@@ -2108,7 +2697,7 @@ const StandardToolRunner: React.FC<ToolRunnerProps> = ({ tool }) => {
                 <div>
                   <label className="block text-xs font-medium text-slate-300 mb-1">Markdown Editor:</label>
                   <textarea
-                    rows={6}
+                    rows={7}
                     value={markdownInput}
                     onChange={(e) => setMarkdownInput(e.target.value)}
                     className="w-full bg-slate-950 p-3 rounded-xl border border-white/15 text-xs text-white font-mono"
@@ -2116,16 +2705,44 @@ const StandardToolRunner: React.FC<ToolRunnerProps> = ({ tool }) => {
                 </div>
               )}
 
-              {/* 15. JSON to CSV */}
+              {/* 15. JSON & CSV Bi-directional Converter */}
               {tool.id === 'json-to-csv' && (
-                <div>
-                  <label className="block text-xs font-medium text-slate-300 mb-1">JSON Array of Objects:</label>
-                  <textarea
-                    rows={6}
-                    value={jsonInput}
-                    onChange={(e) => setJsonInput(e.target.value)}
-                    className="w-full bg-slate-950 p-3 rounded-xl border border-white/15 text-xs text-white font-mono"
-                  />
+                <div className="space-y-3">
+                  <div className="flex gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setJsonCsvDirection('json-to-csv')}
+                      className={`px-3 py-1.5 rounded-xl text-xs font-semibold border transition cursor-pointer ${
+                        jsonCsvDirection === 'json-to-csv'
+                          ? 'bg-blue-600 border-blue-500 text-white'
+                          : 'bg-slate-950 border-white/10 text-slate-400 hover:text-white'
+                      }`}
+                    >
+                      JSON → CSV
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setJsonCsvDirection('csv-to-json')}
+                      className={`px-3 py-1.5 rounded-xl text-xs font-semibold border transition cursor-pointer ${
+                        jsonCsvDirection === 'csv-to-json'
+                          ? 'bg-blue-600 border-blue-500 text-white'
+                          : 'bg-slate-950 border-white/10 text-slate-400 hover:text-white'
+                      }`}
+                    >
+                      CSV → JSON
+                    </button>
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-slate-300 mb-1">
+                      {jsonCsvDirection === 'json-to-csv' ? 'JSON Array of Objects:' : 'CSV Input Data:'}
+                    </label>
+                    <textarea
+                      rows={6}
+                      value={jsonInput}
+                      onChange={(e) => setJsonInput(e.target.value)}
+                      className="w-full bg-slate-950 p-3 rounded-xl border border-white/15 text-xs text-white font-mono"
+                    />
+                  </div>
                 </div>
               )}
 
@@ -2136,7 +2753,7 @@ const StandardToolRunner: React.FC<ToolRunnerProps> = ({ tool }) => {
                     <label className="block text-xs font-medium text-slate-300 mb-2">Compression Engine & Format:</label>
                     <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
                       {[
-                        { id: 'zip', label: 'Ultra ZIP Archive (.zip)', desc: 'Standard DEFLATE level 9' },
+                        { id: 'zip', label: 'Ultra ZIP Archive (.zip)', desc: 'Standard DEFLATE up to Level 9' },
                         { id: 'gzip', label: 'GZIP Stream (.gz)', desc: 'Web standard stream compression' },
                         { id: 'smart', label: 'Smart Auto-Optimizer', desc: 'Detects PDF/Image/Data type' },
                       ].map((fmt) => (
@@ -2144,7 +2761,7 @@ const StandardToolRunner: React.FC<ToolRunnerProps> = ({ tool }) => {
                           key={fmt.id}
                           type="button"
                           onClick={() => setFileCompressionFormat(fmt.id as 'zip' | 'gzip' | 'smart')}
-                          className={`p-3 rounded-xl text-left border transition ${
+                          className={`p-3 rounded-xl text-left border transition cursor-pointer ${
                             fileCompressionFormat === fmt.id
                               ? 'bg-blue-600/20 border-blue-500 text-white'
                               : 'bg-slate-950 border-white/10 text-slate-400 hover:text-white'
@@ -2166,7 +2783,7 @@ const StandardToolRunner: React.FC<ToolRunnerProps> = ({ tool }) => {
                             Target File Size: <span className="text-emerald-400 font-mono font-bold">{targetKb} KB</span>
                           </span>
                           <p className="text-[10px] text-slate-400 mt-0.5">
-                            PDFs & images adaptively calibrate to reach this exact size with maximum clarity.
+                            PDFs &amp; images adaptively calibrate to reach this target with maximum clarity.
                           </p>
                         </div>
                         <div className="flex items-center gap-1.5">
@@ -2175,11 +2792,19 @@ const StandardToolRunner: React.FC<ToolRunnerProps> = ({ tool }) => {
                             min="30"
                             max="50000"
                             step="10"
-                            value={targetKb}
+                            value={targetKbInput}
                             onChange={(e) => {
-                              const val = Math.max(30, parseInt(e.target.value, 10) || 30);
-                              setTargetKb(val);
+                              const raw = e.target.value;
+                              setTargetKbInput(raw);
+                              const parsed = parseInt(raw, 10);
+                              if (!Number.isNaN(parsed) && parsed >= 30) {
+                                setTargetKb(Math.min(50000, parsed));
+                              }
                               setTargetPreset('custom');
+                            }}
+                            onBlur={() => {
+                              const parsed = parseInt(targetKbInput, 10);
+                              applyTargetKb(Number.isNaN(parsed) ? 30 : parsed, 'custom');
                             }}
                             className="w-20 bg-slate-950 px-2 py-1 rounded-lg border border-white/20 text-xs text-white font-mono font-bold"
                           />
@@ -2187,7 +2812,6 @@ const StandardToolRunner: React.FC<ToolRunnerProps> = ({ tool }) => {
                         </div>
                       </div>
 
-                      {/* Presets */}
                       <div className="grid grid-cols-2 sm:grid-cols-4 md:grid-cols-7 gap-1.5">
                         {[
                           { id: '950kb', kb: 950, label: '950 KB' },
@@ -2201,11 +2825,8 @@ const StandardToolRunner: React.FC<ToolRunnerProps> = ({ tool }) => {
                           <button
                             key={preset.id}
                             type="button"
-                            onClick={() => {
-                              setTargetPreset(preset.id as TargetPreset);
-                              setTargetKb(preset.kb);
-                            }}
-                            className={`py-1.5 rounded-lg border text-center transition text-xs font-semibold ${
+                            onClick={() => applyTargetKb(preset.kb, preset.id as TargetPreset)}
+                            className={`py-1.5 rounded-lg border text-center transition text-xs font-semibold cursor-pointer ${
                               targetPreset === preset.id || targetKb === preset.kb
                                 ? 'bg-emerald-500/20 border-emerald-500 text-white'
                                 : 'bg-slate-950 border-white/10 text-slate-400 hover:text-white'
@@ -2241,10 +2862,6 @@ const StandardToolRunner: React.FC<ToolRunnerProps> = ({ tool }) => {
                       />
                     </div>
                   )}
-
-                  <p className="text-[11px] text-slate-400">
-                    Processes documents, binaries, text, logs, code, media, and datasets completely in memory with zero uploads.
-                  </p>
                 </div>
               )}
 
@@ -2304,8 +2921,9 @@ const StandardToolRunner: React.FC<ToolRunnerProps> = ({ tool }) => {
                       {generatedPass}
                     </span>
                     <button
+                      type="button"
                       onClick={() => copyToClipboard(generatedPass, 'pass')}
-                      className="px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-500 text-white text-xs font-semibold flex items-center gap-1.5 transition shrink-0"
+                      className="px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-500 text-white text-xs font-semibold flex items-center gap-1.5 transition shrink-0 cursor-pointer"
                     >
                       {copiedKey === 'pass' ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
                       <span>{copiedKey === 'pass' ? 'Copied' : 'Copy'}</span>
@@ -2373,7 +2991,7 @@ const StandardToolRunner: React.FC<ToolRunnerProps> = ({ tool }) => {
                   <div>
                     <label className="block text-xs font-medium text-slate-300 mb-1">Original Text:</label>
                     <textarea
-                      rows={5}
+                      rows={6}
                       value={diffTextA}
                       onChange={(e) => setDiffTextA(e.target.value)}
                       className="w-full bg-slate-950 p-2.5 rounded-xl border border-white/15 text-xs text-white font-mono"
@@ -2382,7 +3000,7 @@ const StandardToolRunner: React.FC<ToolRunnerProps> = ({ tool }) => {
                   <div>
                     <label className="block text-xs font-medium text-slate-300 mb-1">Modified Text:</label>
                     <textarea
-                      rows={5}
+                      rows={6}
                       value={diffTextB}
                       onChange={(e) => setDiffTextB(e.target.value)}
                       className="w-full bg-slate-950 p-2.5 rounded-xl border border-white/15 text-xs text-white font-mono"
@@ -2396,8 +3014,12 @@ const StandardToolRunner: React.FC<ToolRunnerProps> = ({ tool }) => {
                 <button
                   type="button"
                   onClick={handleProcess}
-                  disabled={tool.maxFiles > 0 && files.length === 0}
-                  className="w-full py-3.5 rounded-xl bg-gradient-to-r from-blue-600 via-indigo-600 to-cyan-500 hover:from-blue-500 hover:via-indigo-500 hover:to-cyan-400 disabled:opacity-40 disabled:cursor-not-allowed text-white font-bold text-sm shadow-xl shadow-blue-500/25 flex items-center justify-center gap-2 transition hover:scale-[1.01] active:scale-[0.99]"
+                  disabled={
+                    tool.maxFiles > 0 &&
+                    files.length === 0 &&
+                    !['text-to-pdf', 'markdown-to-pdf', 'json-to-csv', 'text-diff'].includes(tool.id)
+                  }
+                  className="w-full py-3.5 rounded-xl bg-gradient-to-r from-blue-600 via-indigo-600 to-cyan-500 hover:from-blue-500 hover:via-indigo-500 hover:to-cyan-400 disabled:opacity-40 disabled:cursor-not-allowed text-white font-bold text-sm shadow-xl shadow-blue-500/25 flex items-center justify-center gap-2 transition hover:scale-[1.01] active:scale-[0.99] cursor-pointer"
                 >
                   <Sparkles className="w-4 h-4 text-cyan-200" />
                   <span>

@@ -1,7 +1,7 @@
 'use client';
 
 /* eslint-disable @next/next/no-img-element */
-import React, { useState, useRef, useCallback } from 'react';
+import React, { useState, useRef, useCallback, useEffect } from 'react';
 import {
   ShieldAlert,
   ShieldCheck,
@@ -15,9 +15,11 @@ import {
   Activity,
   History,
   Layers,
-  Info,
+  AlertCircle,
   ChevronDown,
   ChevronUp,
+  Info,
+  X,
 } from 'lucide-react';
 import {
   runForensicScan,
@@ -26,12 +28,14 @@ import {
   exportReportAsJSON,
 } from '@/lib/fraud-detector-engine';
 import { DropZone } from '@/components/common/DropZone';
+import { consumePendingFiles } from '@/lib/pending-file-store';
 
 export const FraudDetectorWorkspace: React.FC = () => {
   const [file, setFile] = useState<File | null>(null);
   const [isScanning, setIsScanning] = useState(false);
   const [progress, setProgress] = useState(0);
   const [progressMsg, setProgressMsg] = useState('');
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [report, setReport] = useState<ForensicAnalysisReport | null>(null);
   const [copiedHash, setCopiedHash] = useState(false);
   const [copiedJson, setCopiedJson] = useState(false);
@@ -53,6 +57,7 @@ export const FraudDetectorWorkspace: React.FC = () => {
     const selected = files[0];
     setFile(selected);
     setReport(null);
+    setErrorMsg(null);
     setActiveElaUrl(null);
     setIsScanning(true);
     setProgress(5);
@@ -73,15 +78,23 @@ export const FraudDetectorWorkspace: React.FC = () => {
     } catch (err: unknown) {
       console.error('Forensic scan failed:', err);
       const e = err as Error;
-      alert(`Forensic analysis failed: ${e.message || 'Unknown error'}`);
+      setErrorMsg(e.message || 'Forensic analysis failed.');
     } finally {
       setIsScanning(false);
     }
   }, []);
 
+  useEffect(() => {
+    const pending = consumePendingFiles(1);
+    if (pending.length > 0) {
+      void handleFileChange(pending);
+    }
+  }, [handleFileChange]);
+
   const handleReset = () => {
     setFile(null);
     setReport(null);
+    setErrorMsg(null);
     setActiveElaUrl(null);
     recomputeElaRef.current = null;
     setProgress(0);
@@ -125,7 +138,7 @@ export const FraudDetectorWorkspace: React.FC = () => {
       URL.revokeObjectURL(url);
     } catch (err) {
       console.error('Failed to generate PDF report:', err);
-      alert('Failed to generate PDF report');
+      setErrorMsg('Failed to export forensic report PDF.');
     } finally {
       setIsExportingPdf(false);
     }
@@ -195,6 +208,20 @@ export const FraudDetectorWorkspace: React.FC = () => {
           </div>
         </div>
       </div>
+
+      {/* Inline Error Alert */}
+      {errorMsg && (
+        <div className="p-4 rounded-2xl bg-rose-500/10 border border-rose-500/30 text-rose-300 text-xs flex items-start gap-3">
+          <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-rose-400" />
+          <div className="flex-1">
+            <div className="font-bold text-rose-200">Forensic Scan Error</div>
+            <div className="mt-0.5">{errorMsg}</div>
+          </div>
+          <button type="button" onClick={() => setErrorMsg(null)} className="text-rose-300 hover:text-white">
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+      )}
 
       {/* 2. UPLOAD DROPZONE (When no report yet and not scanning) */}
       {!report && !isScanning && (

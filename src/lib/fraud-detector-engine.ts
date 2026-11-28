@@ -1,4 +1,6 @@
 import { PDFDocument, rgb, StandardFonts } from 'pdf-lib';
+import { sanitizeForPdf } from './document-engine';
+import { openPdfDocument, destroyPdfDocument, notifyProcessingActivity, yieldToMain } from './pdfjs-client';
 
 export type FindingSeverity = 'high' | 'medium' | 'low' | 'info';
 export type FindingCategory = 'integrity' | 'revisions' | 'metadata' | 'typography' | 'structure' | 'visual';
@@ -63,14 +65,7 @@ export interface ForensicAnalysisReport {
   pagesAnalyzed?: number;
 }
 
-// Helper to configure pdfjs-dist dynamically in browser
-async function getPdfJs() {
-  const pdfjs = await import('pdfjs-dist/build/pdf.mjs');
-  if (typeof window !== 'undefined' && !pdfjs.GlobalWorkerOptions.workerSrc) {
-    pdfjs.GlobalWorkerOptions.workerSrc = `https://cdn.jsdelivr.net/npm/pdfjs-dist@${pdfjs.version}/build/pdf.worker.min.mjs`;
-  }
-  return pdfjs;
-}
+// Configured via shared offline-ready pdfjs-client.ts
 
 // Convert ArrayBuffer to Hex string
 function bufferToHex(buffer: ArrayBuffer): string {
@@ -155,13 +150,18 @@ export async function computeErrorLevelAnalysis(
 
   // 3. Re-load compressed JPEG
   const recompressedImg = await createImageBitmap(jpegBlob);
-  const compCanvas = document.createElement('canvas');
-  compCanvas.width = width;
-  compCanvas.height = height;
-  const compCtx = compCanvas.getContext('2d', { willReadFrequently: true });
-  if (!compCtx) throw new Error('Failed to get context for recompressed canvas');
-  compCtx.drawImage(recompressedImg, 0, 0);
-  const compImageData = compCtx.getImageData(0, 0, width, height);
+  let compImageData: ImageData;
+  try {
+    const compCanvas = document.createElement('canvas');
+    compCanvas.width = width;
+    compCanvas.height = height;
+    const compCtx = compCanvas.getContext('2d', { willReadFrequently: true });
+    if (!compCtx) throw new Error('Failed to get context for recompressed canvas');
+    compCtx.drawImage(recompressedImg, 0, 0);
+    compImageData = compCtx.getImageData(0, 0, width, height);
+  } finally {
+    if (typeof recompressedImg.close === 'function') recompressedImg.close();
+  }
 
   // 4. Compute pixel difference and amplify into False-Color Forensic Heatmap
   const heatCanvas = document.createElement('canvas');
@@ -531,30 +531,11 @@ export async function runForensicScan(
     // C. Typography, Annotations & Overlay Forensics
     onProgress(60, 'Inspecting typography baselines, whiteouts & overlay masks...');
 
-    // Whiteout rectangle drawing check
-    // PDF drawing: 1 1 1 rg (white color) ... re (rectangle) ... f/F (fill)
-    const whiteoutPattern =
-      /(?:1(?:\.0)?\s+1(?:\.0)?\s+1(?:\.0)?\s+rg|1(?:\.0)?\s+g)[\s\S]{0,120}?-?\d+(?:\.\d+)?\s+-?\d+(?:\.\d+)?\s+\d+(?:\.\d+)?\s+\d+(?:\.\d+)?\s+re\s+(?:f\*?|F|B\*?|b\*?)/g;
-    const whiteoutMatches = rawText.match(whiteoutPattern) || [];
-
-    // Also check for Square annotations with white interior color
+    // Check for Square annotations with white interior color
     const whiteSquarePattern =
       /\/Subtype\s*\/Square[\s\S]{0,250}?(?:\/IC\s*\[\s*1(?:\.0)?\s+1(?:\.0)?\s+1(?:\.0)?\s*\]|\/C\s*\[\s*1(?:\.0)?\s+1(?:\.0)?\s+1(?:\.0)?\s*\])/g;
     const whiteSquareMatches = rawText.match(whiteSquarePattern) || [];
-    const totalWhiteouts = whiteoutMatches.length + whiteSquareMatches.length;
-
-    metadata.hasWhiteoutOverlays = totalWhiteouts > 0;
-    if (totalWhiteouts > 0) {
-      findings.push({
-        id: 'whiteout-overlays',
-        severity: 'high',
-        category: 'structure',
-        title: `Whiteout / Masking Overlays Detected (${totalWhiteouts} instances)`,
-        evidence: `Found ${whiteoutMatches.length} white-filled rectangle drawing operators and ${whiteSquareMatches.length} white square annotation objects.`,
-        explanation:
-          'Fraudulent documents often place opaque white rectangles over existing monetary balances, names, or account numbers before overlaying fake figures.',
-      });
-    }
+    let whiteOverlayRectCount = whiteSquareMatches.length;
 
     // Interactive AcroForms and Unflattened Form Fields
     const hasAcroForm = /\/AcroForm/i.test(rawText);
@@ -639,101 +620,178 @@ export async function runForensicScan(
       }
     }
 
-    // D. Typography & Baseline Consistency Scan via pdfjs-dist
-    onProgress(75, 'Deep scanning font consistency and baseline typography...');
+    // D. Typography, Whiteout Overlay Operators & Baseline Consistency Scan via local PDF.js
+    onProgress(75, 'Deep scanning font consistency, operators, and baseline typography...');
+    notifyProcessingActivity(true);
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    let pdfDocJs: any = null;
     try {
-      const pdfjs = await getPdfJs();
-      const loadingTask = pdfjs.getDocument({
-        data: new Uint8Array(arrayBuffer),
-        cMapUrl: 'https://cdn.jsdelivr.net/npm/pdfjs-dist@6.5.438/cmaps/',
-        cMapPacked: true,
-      });
-      const pdfDocJs = await loadingTask.promise;
+      const opened = await openPdfDocument(arrayBuffer);
+      const pdfjs = opened.pdfjs;
+      pdfDocJs = opened.doc;
       const totalPages = pdfDocJs.numPages;
       metadata.pageCount = totalPages;
 
       let typographyAnomaliesCount = 0;
       const maxPagesToAnalyze = Math.min(totalPages, 5);
 
+      const normalizeFontFamily = (fontName: string, styles?: Record<string, { fontFamily?: string }>) => {
+        const rawFam = styles?.[fontName]?.fontFamily || fontName || 'Unknown';
+        return rawFam
+          .replace(/^[A-Z]{6}\+/, '')
+          .replace(/[-_,\s]+(Bold|Italic|Oblique|Regular|Roman|Medium|Light|Semibold|Book|MT|PSMT)+$/gi, '')
+          .trim()
+          .toLowerCase();
+      };
+
       for (let p = 1; p <= maxPagesToAnalyze; p++) {
         const page = await pdfDocJs.getPage(p);
-        const textContent = await page.getTextContent();
-        // eslint-disable-next-line @typescript-eslint/no-explicit-any
-        const items = (textContent.items || []) as any[];
+        try {
+          // Inspect operator list for white rectangles painted AFTER text was drawn
+          try {
+            const opList = await page.getOperatorList();
+            const OPS = pdfjs.OPS;
+            let seenText = false;
+            let isWhiteFill = false;
+            let pendingRect = false;
 
-        // Group text items by Y baseline (within 2.5 points tolerance)
-        // eslint-disable-next-line @typescript-eslint/no-explicit-any
-        const lineGroups: { [baseline: number]: any[] } = {};
+            for (let k = 0; k < opList.fnArray.length; k++) {
+              const fn = opList.fnArray[k];
+              const args = opList.argsArray[k];
 
-        for (const item of items) {
-          if (!item.str || item.str.trim().length === 0 || !item.transform) continue;
-          const baselineY = Math.round(item.transform[5] / 3) * 3;
-          if (!lineGroups[baselineY]) lineGroups[baselineY] = [];
-          lineGroups[baselineY].push(item);
-        }
-
-        for (const [, lineItems] of Object.entries(lineGroups)) {
-          if (lineItems.length < 2) continue;
-
-          // Check for mixed fonts or sudden size jumps on the same horizontal baseline
-          const distinctFonts = Array.from(new Set(lineItems.map((i) => i.fontName || 'Unknown')));
-          const fontSizes = lineItems.map((i) => Math.round(Math.hypot(i.transform[0], i.transform[1]) * 10) / 10);
-          const minSize = Math.min(...fontSizes);
-          const maxSize = Math.max(...fontSizes);
-          const sizeJump = maxSize - minSize;
-
-          const lineStr = lineItems.map((i) => i.str).join(' ');
-          const hasNumbersOrCurrency = /[\$€£₹]?\d+[\.,]?\d*/.test(lineStr);
-
-          if (distinctFonts.length > 1 && hasNumbersOrCurrency && typographyAnomaliesCount < 3) {
-            typographyAnomaliesCount++;
-            findings.push({
-              id: `typography-anomaly-p${p}-${typographyAnomaliesCount}`,
-              severity: 'high',
-              category: 'typography',
-              title: `Typography Anomaly: Mixed Fonts on Same Baseline (Page ${p})`,
-              evidence: `Fonts: [${distinctFonts.join(', ')}] on line: "${lineStr.slice(0, 50)}${lineStr.length > 50 ? '...' : ''}"`,
-              explanation:
-                'Text in this line uses different font families for adjacent words or numbers. In financial records and ID cards, this is a hallmark of someone splicing in a different digit or balance.',
-            });
-          } else if (sizeJump > 3.5 && hasNumbersOrCurrency && typographyAnomaliesCount < 3) {
-            typographyAnomaliesCount++;
-            findings.push({
-              id: `typography-size-p${p}-${typographyAnomaliesCount}`,
-              severity: 'medium',
-              category: 'typography',
-              title: `Font Size Discontinuity (Page ${p})`,
-              evidence: `Baseline size jumps by ${sizeJump.toFixed(1)}pt (from ${minSize}pt to ${maxSize}pt) in line: "${lineStr.slice(0, 50)}"`,
-              explanation:
-                'Sudden font scale variation on the exact same horizontal baseline indicates altered numbers pasted from another text block.',
-            });
+              if (fn === OPS.showText || fn === OPS.showSpacedText || fn === OPS.nextLineShowText || fn === OPS.nextLineSetSpacingShowText) {
+                seenText = true;
+              } else if (fn === OPS.setFillRGBColor && Array.isArray(args)) {
+                const [rVal, gVal, bVal] = args;
+                // pdfjs normalizes RGB args either 0..255 or '#ffffff'
+                isWhiteFill =
+                  (typeof rVal === 'string' && /^#f{6}$/i.test(rVal)) ||
+                  (typeof rVal === 'number' && rVal >= 250 && gVal >= 250 && bVal >= 250);
+              } else if (fn === OPS.setFillGray && Array.isArray(args)) {
+                isWhiteFill = typeof args[0] === 'number' && args[0] >= 0.98;
+              } else if (fn === OPS.rectangle || fn === OPS.constructPath) {
+                pendingRect = true;
+              } else if (fn === OPS.fill || fn === OPS.eoFill || fn === OPS.fillStroke) {
+                if (seenText && isWhiteFill && pendingRect) {
+                  whiteOverlayRectCount++;
+                }
+                pendingRect = false;
+              } else if (fn === OPS.endPath) {
+                pendingRect = false;
+              }
+            }
+          } catch {
+            // Operator list optional on unusual PDFs
           }
-        }
 
-        // Render page 1 to an offscreen canvas for Error Level Analysis (ELA)
-        if (p === 1 && typeof document !== 'undefined') {
-          const viewport = page.getViewport({ scale: 1.5 });
-          const canvas = document.createElement('canvas');
-          canvas.width = Math.min(1600, viewport.width);
-          canvas.height = Math.min(2200, viewport.height);
-          const scaleAdjust = canvas.width / viewport.width;
-          const adjustedViewport = page.getViewport({ scale: 1.5 * scaleAdjust });
+          const textContent = await page.getTextContent();
+          // eslint-disable-next-line @typescript-eslint/no-explicit-any
+          const items = (textContent.items || []) as any[];
+          // eslint-disable-next-line @typescript-eslint/no-explicit-any
+          const styles = (textContent.styles || {}) as Record<string, any>;
 
-          canvas.width = adjustedViewport.width;
-          canvas.height = adjustedViewport.height;
+          // Group text items by Y baseline (within 3pt tolerance)
+          // eslint-disable-next-line @typescript-eslint/no-explicit-any
+          const lineGroups: { [baseline: number]: any[] } = {};
 
-          const ctx = canvas.getContext('2d');
-          if (ctx) {
-            await page.render({
-              canvasContext: ctx,
-              viewport: adjustedViewport,
-            }).promise;
-            cachedSourceCanvas = canvas;
+          for (const item of items) {
+            if (!item.str || item.str.trim().length === 0 || !item.transform) continue;
+            const baselineY = Math.round(item.transform[5] / 3) * 3;
+            if (!lineGroups[baselineY]) lineGroups[baselineY] = [];
+            lineGroups[baselineY].push(item);
           }
+
+          for (const [, lineItems] of Object.entries(lineGroups)) {
+            if (lineItems.length < 2) continue;
+
+            const numericItems = lineItems.filter((i) => /[\$€£₹]?\d/.test(i.str));
+            if (numericItems.length === 0) continue;
+
+            const distinctFamilies = Array.from(
+              new Set(numericItems.map((i) => normalizeFontFamily(i.fontName || 'Unknown', styles)))
+            );
+            const fontSizes = numericItems.map((i) => Math.round(Math.hypot(i.transform[0], i.transform[1]) * 10) / 10);
+            const yPositions = numericItems.map((i) => i.transform[5] as number);
+            const minSize = Math.min(...fontSizes);
+            const maxSize = Math.max(...fontSizes);
+            const sizeJump = maxSize - minSize;
+            const baselineDrift = Math.max(...yPositions) - Math.min(...yPositions);
+
+            const lineStr = lineItems.map((i) => i.str).join(' ');
+
+            if (distinctFamilies.length > 1 && typographyAnomaliesCount < 3) {
+              typographyAnomaliesCount++;
+              findings.push({
+                id: `typography-anomaly-p${p}-${typographyAnomaliesCount}`,
+                severity: 'high',
+                category: 'typography',
+                title: `Typography Anomaly: Mixed Font Families on Same Line (Page ${p})`,
+                evidence: `Families: [${distinctFamilies.join(', ')}] on line: "${lineStr.slice(0, 50)}${lineStr.length > 50 ? '...' : ''}"`,
+                explanation:
+                  'Numeric figures on this line use different underlying font families. In financial records and ID cards, this often indicates spliced digits or edited balances.',
+              });
+            } else if ((sizeJump > 3.5 || baselineDrift > 1.8) && typographyAnomaliesCount < 3) {
+              typographyAnomaliesCount++;
+              findings.push({
+                id: `typography-size-p${p}-${typographyAnomaliesCount}`,
+                severity: 'medium',
+                category: 'typography',
+                title: `Numeric Baseline / Scale Discontinuity (Page ${p})`,
+                evidence: `Size jump: ${sizeJump.toFixed(1)}pt | Vertical baseline shift: ${baselineDrift.toFixed(1)}pt in line: "${lineStr.slice(0, 50)}"`,
+                explanation:
+                  'Numbers on the same horizontal row exhibit mismatched scale or baseline alignment, which can indicate pasted figures.',
+              });
+            }
+          }
+
+          // Render page 1 to an offscreen canvas for Error Level Analysis (ELA)
+          if (p === 1 && typeof document !== 'undefined') {
+            const viewport = page.getViewport({ scale: 1.5 });
+            const canvas = document.createElement('canvas');
+            const scaleAdjust = Math.min(1, 1600 / Math.max(1, viewport.width), 2200 / Math.max(1, viewport.height));
+            const adjustedViewport = page.getViewport({ scale: 1.5 * scaleAdjust });
+
+            canvas.width = Math.max(1, Math.floor(adjustedViewport.width));
+            canvas.height = Math.max(1, Math.floor(adjustedViewport.height));
+
+            const ctx = canvas.getContext('2d', { alpha: false });
+            if (ctx) {
+              ctx.fillStyle = '#ffffff';
+              ctx.fillRect(0, 0, canvas.width, canvas.height);
+              await page.render({
+                canvas,
+                canvasContext: ctx,
+                viewport: adjustedViewport,
+                background: '#ffffff',
+              }).promise;
+              cachedSourceCanvas = canvas;
+            }
+          }
+        } finally {
+          page.cleanup();
         }
+        await yieldToMain();
+      }
+
+      metadata.hasWhiteoutOverlays = whiteOverlayRectCount > 0;
+      if (whiteOverlayRectCount > 0) {
+        findings.push({
+          id: 'whiteout-overlays',
+          severity: 'high',
+          category: 'structure',
+          title: `Whiteout / Masking Overlays Detected (${whiteOverlayRectCount} instances)`,
+          evidence: `Detected ${whiteOverlayRectCount} opaque white masking rectangle(s) drawn after text or via square annotations.`,
+          explanation:
+            'Opaque white rectangles drawn on top of existing content or white annotation overlays are commonly used to conceal genuine numbers or text before overlaying fake values.',
+        });
       }
     } catch (pdfErr) {
       console.warn('PDF.js text / render parsing error:', pdfErr);
+    } finally {
+      notifyProcessingActivity(false);
+      if (pdfDocJs) {
+        await destroyPdfDocument(pdfDocJs);
+      }
     }
   } else {
     // ================= 3. IMAGE DEEP FORENSICS =================
@@ -1022,7 +1080,7 @@ export async function generateForensicReportPdf(report: ForensicAnalysisReport):
   ];
 
   for (const line of fileInfo) {
-    page.drawText(line, {
+    page.drawText(sanitizeForPdf(line), {
       x: 45,
       y,
       size: 8.5,
@@ -1055,7 +1113,7 @@ export async function generateForensicReportPdf(report: ForensicAnalysisReport):
   ];
 
   for (const row of metaRows) {
-    page.drawText(row, {
+    page.drawText(sanitizeForPdf(row), {
       x: 45,
       y,
       size: 8.5,
@@ -1078,7 +1136,6 @@ export async function generateForensicReportPdf(report: ForensicAnalysisReport):
   y -= 18;
 
   for (const finding of report.findings) {
-    // Check if new page is needed
     if (y < 90) {
       page = pdfDoc.addPage([595.28, 841.89]);
       drawHeader();
@@ -1093,7 +1150,7 @@ export async function generateForensicReportPdf(report: ForensicAnalysisReport):
         ? rgb(0.2, 0.5, 0.8)
         : rgb(0.3, 0.6, 0.4);
 
-    page.drawText(`[${finding.severity.toUpperCase()}] ${finding.title}`, {
+    page.drawText(sanitizeForPdf(`[${finding.severity.toUpperCase()}] ${finding.title}`).slice(0, 95), {
       x: 45,
       y,
       size: 9.5,
@@ -1102,9 +1159,8 @@ export async function generateForensicReportPdf(report: ForensicAnalysisReport):
     });
     y -= 13;
 
-    // Evidence
-    const evidenceText = `Evidence: ${finding.evidence}`;
-    page.drawText(evidenceText.length > 110 ? evidenceText.slice(0, 107) + '...' : evidenceText, {
+    const evidenceText = sanitizeForPdf(`Evidence: ${finding.evidence}`);
+    page.drawText(evidenceText.length > 105 ? evidenceText.slice(0, 102) + '...' : evidenceText, {
       x: 55,
       y,
       size: 8,
@@ -1113,9 +1169,8 @@ export async function generateForensicReportPdf(report: ForensicAnalysisReport):
     });
     y -= 12;
 
-    // Explanation
-    const expl = `Note: ${finding.explanation}`;
-    page.drawText(expl.length > 120 ? expl.slice(0, 117) + '...' : expl, {
+    const expl = sanitizeForPdf(`Note: ${finding.explanation}`);
+    page.drawText(expl.length > 115 ? expl.slice(0, 112) + '...' : expl, {
       x: 55,
       y,
       size: 8,
