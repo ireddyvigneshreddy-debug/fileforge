@@ -271,6 +271,8 @@ const StandardToolRunner: React.FC<ToolRunnerProps> = ({ tool }) => {
     setPdfPageCount(null);
     setExcelSheets([]);
     setImageOrigDims(null);
+    setReorderPagePlans([]);
+    setReorderRotations([]);
   }, [revokeAllObjectUrls]);
 
   const handleCancel = useCallback(() => {
@@ -734,7 +736,6 @@ const StandardToolRunner: React.FC<ToolRunnerProps> = ({ tool }) => {
           originalSize = files.reduce((acc, f) => acc + f.size, 0);
         }
       } else if (tool.id === 'reorder-pdf') {
-        if (!files[0]) throw new Error('Please select a PDF file.');
         const order =
           reorderPagePlans.length > 0
             ? reorderPagePlans
@@ -742,11 +743,24 @@ const StandardToolRunner: React.FC<ToolRunnerProps> = ({ tool }) => {
                 .split(',')
                 .map((s) => parseInt(s.trim(), 10) - 1)
                 .filter((n) => !isNaN(n));
-        if (order.length === 0) throw new Error('Please specify valid page order (e.g. 2, 1, 3).');
-        setMessage('Reorganizing pages and embedding custom device assets...');
+        if (order.length === 0) throw new Error('Please add or keep at least one page before exporting.');
+        if (files.length === 0 && reorderPagePlans.length === 0) {
+          throw new Error('Please add a PDF, document, or photo file.');
+        }
+        setMessage('Compiling organized pages, added files, and photos into PDF...');
         setProgress(60);
-        outBlob = await PDFEngine.reorderPDF(files[0], order, reorderRotations);
-        outFileName = `organized-${files[0].name}`;
+        outBlob = await PDFEngine.reorderPDF(files[0] || null, order, reorderRotations);
+        const primaryName = files[0]?.name || 'organized-document.pdf';
+        outFileName = primaryName.toLowerCase().endsWith('.pdf')
+          ? `organized-${primaryName}`
+          : `organized-${primaryName.replace(/\.[^/.]+$/, '')}.pdf`;
+        const uniqueSourceFiles = new Set<File>();
+        if (files[0]) uniqueSourceFiles.add(files[0]);
+        reorderPagePlans.forEach((plan) => {
+          if (plan.sourceFile) uniqueSourceFiles.add(plan.sourceFile);
+          if (plan.imageFile) uniqueSourceFiles.add(plan.imageFile);
+        });
+        originalSize = Array.from(uniqueSourceFiles).reduce((sum, f) => sum + f.size, 0);
       } else if (tool.id === 'pdf-to-images') {
         if (!files[0]) throw new Error('Please select a PDF file to convert.');
         setMessage('Rendering PDF pages onto high-density canvas...');
@@ -2129,7 +2143,7 @@ const StandardToolRunner: React.FC<ToolRunnerProps> = ({ tool }) => {
               {tool.id === 'reorder-pdf' && (
                 <div className="space-y-3">
                   <PDFPageReorderGrid
-                    file={files[0] || null}
+                    files={files}
                     initialOrderStr={reorderOrderStr}
                     onOrderChange={handleReorderChange}
                   />
@@ -3017,14 +3031,16 @@ const StandardToolRunner: React.FC<ToolRunnerProps> = ({ tool }) => {
                   disabled={
                     tool.maxFiles > 0 &&
                     files.length === 0 &&
+                    !(tool.id === 'reorder-pdf' && reorderPagePlans.length > 0) &&
                     !['text-to-pdf', 'markdown-to-pdf', 'json-to-csv', 'text-diff'].includes(tool.id)
                   }
                   className="w-full py-3.5 rounded-xl bg-gradient-to-r from-blue-600 via-indigo-600 to-cyan-500 hover:from-blue-500 hover:via-indigo-500 hover:to-cyan-400 disabled:opacity-40 disabled:cursor-not-allowed text-white font-bold text-sm shadow-xl shadow-blue-500/25 flex items-center justify-center gap-2 transition hover:scale-[1.01] active:scale-[0.99] cursor-pointer"
                 >
                   <Sparkles className="w-4 h-4 text-cyan-200" />
                   <span>
-                    {tool.actionLabel}
-                    {files.length > 1 ? ` (${files.length} Files • Batch)` : ''}
+                    {tool.id === 'reorder-pdf' && reorderPagePlans.length > 0
+                      ? `${tool.actionLabel} (${reorderPagePlans.length} Page${reorderPagePlans.length === 1 ? '' : 's'})`
+                      : `${tool.actionLabel}${files.length > 1 ? ` (${files.length} Files • Batch)` : ''}`}
                   </span>
                 </button>
               </div>

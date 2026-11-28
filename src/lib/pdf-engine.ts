@@ -856,25 +856,39 @@ export async function rotatePDF(
 }
 
 export interface ReorderPagePlanItem {
-  type: 'original' | 'image';
+  type: 'original' | 'pdf' | 'image' | 'blank';
   originalIndex?: number;
+  sourceFile?: File; // For 'pdf' items sourced from extra added/converted PDF files
   imageFile?: File;
   rotation?: number;
+  blankWidth?: number;
+  blankHeight?: number;
 }
 
-// 5. REORDER / ORGANIZE PDF (Supports reordering, rotating, and replacing/inserting images from device)
+// 5. REORDER / ORGANIZE PDF (Supports reordering, rotating, blank pages, replacing/inserting images and ANY PDF/Document files)
 export async function reorderPDF(
-  file: File,
+  file: File | null,
   pageOrder: (number | ReorderPagePlanItem)[],
   pageRotations?: number[] | Record<number, number>
 ): Promise<Blob> {
-  const arrayBuffer = await fileToArrayBuffer(file);
-  const srcPdf = await PDFDocument.load(arrayBuffer, { ignoreEncryption: true });
-  const newPdf = await PDFDocument.create();
+  const pdfDocCache = new Map<File, PDFDocument>();
+  let primaryPdf: PDFDocument | null = null;
+  if (file) {
+    const arrayBuffer = await fileToArrayBuffer(file);
+    primaryPdf = await PDFDocument.load(arrayBuffer, { ignoreEncryption: true });
+    pdfDocCache.set(file, primaryPdf);
+  }
 
-  const firstSrcPage = srcPdf.getPages()[0];
-  const defaultPageW = firstSrcPage ? firstSrcPage.getWidth() : 595.28;
-  const defaultPageH = firstSrcPage ? firstSrcPage.getHeight() : 841.89;
+  const getCachedPdf = async (pdfFile: File): Promise<PDFDocument> => {
+    const cached = pdfDocCache.get(pdfFile);
+    if (cached) return cached;
+    const buf = await fileToArrayBuffer(pdfFile);
+    const loaded = await PDFDocument.load(buf, { ignoreEncryption: true });
+    pdfDocCache.set(pdfFile, loaded);
+    return loaded;
+  };
+
+  const newPdf = await PDFDocument.create();
 
   const planItems: ReorderPagePlanItem[] = [];
   pageOrder.forEach((item, i) => {
@@ -895,12 +909,24 @@ export async function reorderPDF(
     }
   });
 
-  const validItems = planItems.filter((it) => {
-    if (it.type === 'original') {
-      return it.originalIndex !== undefined && it.originalIndex >= 0 && it.originalIndex < srcPdf.getPageCount();
+  // Preload any referenced secondary PDF files once cleanly
+  for (const it of planItems) {
+    if ((it.type === 'pdf' || it.type === 'original') && it.sourceFile) {
+      await getCachedPdf(it.sourceFile);
     }
-    if (it.type === 'image') {
-      return !!it.imageFile;
+  }
+
+  const validItems = planItems.filter((it) => {
+    if (it.type === 'blank') return true;
+    if (it.type === 'image') return !!it.imageFile;
+    if (it.type === 'original' || it.type === 'pdf') {
+      const targetDoc = it.sourceFile ? pdfDocCache.get(it.sourceFile) : primaryPdf;
+      return (
+        !!targetDoc &&
+        it.originalIndex !== undefined &&
+        it.originalIndex >= 0 &&
+        it.originalIndex < targetDoc.getPageCount()
+      );
     }
     return false;
   });
@@ -909,9 +935,21 @@ export async function reorderPDF(
     throw new Error('At least one page must be kept.');
   }
 
+  // Determine default page size from primary PDF or first available loaded PDF page (fallback A4)
+  let defaultPageW = 595.28;
+  let defaultPageH = 841.89;
+  const firstRefDoc = primaryPdf || Array.from(pdfDocCache.values())[0];
+  const firstSrcPage = firstRefDoc?.getPages()[0];
+  if (firstSrcPage) {
+    defaultPageW = firstSrcPage.getWidth();
+    defaultPageH = firstSrcPage.getHeight();
+  }
+
   for (const item of validItems) {
-    if (item.type === 'original' && item.originalIndex !== undefined) {
-      const [copiedPage] = await newPdf.copyPages(srcPdf, [item.originalIndex]);
+    if ((item.type === 'original' || item.type === 'pdf') && item.originalIndex !== undefined) {
+      const targetDoc = item.sourceFile ? pdfDocCache.get(item.sourceFile) : primaryPdf;
+      if (!targetDoc) continue;
+      const [copiedPage] = await newPdf.copyPages(targetDoc, [item.originalIndex]);
       const extraRot = item.rotation || 0;
       if (extraRot) {
         const currentRot = copiedPage.getRotation().angle;
@@ -919,6 +957,14 @@ export async function reorderPDF(
         copiedPage.setRotation(degrees(nextRot));
       }
       newPdf.addPage(copiedPage);
+    } else if (item.type === 'blank') {
+      const bw = item.blankWidth || defaultPageW;
+      const bh = item.blankHeight || defaultPageH;
+      const blankPage = newPdf.addPage([bw, bh]);
+      const rot = (((item.rotation || 0) % 360) + 360) % 360;
+      if (rot !== 0) {
+        blankPage.setRotation(degrees(rot));
+      }
     } else if (item.type === 'image' && item.imageFile) {
       const { bytes, isPng } = await prepareImageBytesForPdf(item.imageFile);
       const embedded = isPng ? await newPdf.embedPng(bytes) : await newPdf.embedJpg(bytes);

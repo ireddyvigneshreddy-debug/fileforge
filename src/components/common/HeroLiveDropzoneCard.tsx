@@ -72,7 +72,7 @@ export const HeroLiveDropzoneCard: React.FC = () => {
         {
           name: 'Reorder / Organize PDF',
           slug: 'reorder-pdf',
-          desc: 'Visual drag & drop pages or replace with device images',
+          desc: 'Visual drag & drop editor: reorder, insert PDFs/Docs/Photos & edit',
           icon: 'LayoutGrid',
           badge: 'Interactive',
           color: 'from-cyan-400 to-blue-600',
