@@ -215,7 +215,8 @@ async function compressImageToTargetSizeInternal(
   const offCanvas = supportsOffscreen ? new OffscreenCanvas(origW, origH) : null;
   const domCanvas = !supportsOffscreen ? document.createElement('canvas') : null;
 
-  const encodeAt = async (w: number, h: number, q: number): Promise<Blob> => {
+  try {
+    const encodeAt = async (w: number, h: number, q: number): Promise<Blob> => {
     signal?.throwIfAborted();
     if (offCanvas) {
       offCanvas.width = w;
@@ -358,15 +359,17 @@ async function compressImageToTargetSizeInternal(
       }
       break;
     } else {
-      break;
+      // Lossless PNG undershot: try nudging scale up once to maximize crispness
+      const ratio = safeGoal / Math.max(1, candidate.size);
+      scale = Math.min(0.98, scale * Math.sqrt(ratio) * 0.95);
     }
   }
 
-  // Final quality safety clamp if still slightly above strictLimit
-  if (!bestFittingBlob && !isLosslessPng && smallestBlob) {
-    const finalW = Math.max(32, Math.round(origW * Math.max(0.05, scale * 0.82)));
-    const finalH = Math.max(32, Math.round(origH * Math.max(0.05, scale * 0.82)));
-    const lastTry = await encodeAt(finalW, finalH, 0.32);
+  // Final safety pass if PNG or lossy still slightly above strictLimit
+  if (!bestFittingBlob && smallestBlob) {
+    const finalW = Math.max(24, Math.round(origW * Math.max(0.04, scale * 0.80)));
+    const finalH = Math.max(24, Math.round(origH * Math.max(0.04, scale * 0.80)));
+    const lastTry = await encodeAt(finalW, finalH, isLosslessPng ? 1.0 : 0.32);
     recordCandidate(lastTry, finalW, finalH);
   }
 
@@ -383,6 +386,16 @@ async function compressImageToTargetSizeInternal(
     savingsPercent,
     dimensions: finalDims,
   };
+  } finally {
+    if (offCanvas) {
+      offCanvas.width = 1;
+      offCanvas.height = 1;
+    }
+    if (domCanvas) {
+      domCanvas.width = 1;
+      domCanvas.height = 1;
+    }
+  }
 }
 
 // 2. CONVERT IMAGE FORMAT

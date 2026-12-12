@@ -66,39 +66,14 @@ export const PWAProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       setActivePlatform('windows');
     }
 
-    // 2. Register Service Worker with instant auto-update support
+    // 2. Register Service Worker safely (never force-reload mid-session and wipe user files)
+    let onLoadRegister: (() => void) | null = null;
     if ('serviceWorker' in navigator) {
-      let refreshing = false;
-      navigator.serviceWorker.addEventListener('controllerchange', () => {
-        if (!refreshing) {
-          refreshing = true;
-          window.location.reload();
-        }
-      });
-
       const registerSW = () => {
         navigator.serviceWorker
           .register('/sw.js')
           .then((reg) => {
-            console.log('[PWA] Service Worker registered:', reg.scope);
-            // Force immediate update check
-            reg.update();
-
-            // If a worker is waiting, activate it immediately
-            if (reg.waiting) {
-              reg.waiting.postMessage({ type: 'SKIP_WAITING' });
-            }
-
-            reg.addEventListener('updatefound', () => {
-              const newWorker = reg.installing;
-              if (newWorker) {
-                newWorker.addEventListener('statechange', () => {
-                  if (newWorker.state === 'installed' && navigator.serviceWorker.controller) {
-                    newWorker.postMessage({ type: 'SKIP_WAITING' });
-                  }
-                });
-              }
-            });
+            reg.update().catch(() => {});
           })
           .catch((err) => {
             console.warn('[PWA] Service Worker registration failed:', err);
@@ -108,6 +83,7 @@ export const PWAProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       if (document.readyState === 'complete') {
         registerSW();
       } else {
+        onLoadRegister = registerSW;
         window.addEventListener('load', registerSW);
       }
     }
@@ -152,6 +128,7 @@ export const PWAProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
     return () => {
       if (bannerTimer) clearTimeout(bannerTimer);
+      if (onLoadRegister) window.removeEventListener('load', onLoadRegister);
       window.removeEventListener('online', handleOnline);
       window.removeEventListener('offline', handleOffline);
       window.removeEventListener('beforeinstallprompt', handleBeforeInstall);

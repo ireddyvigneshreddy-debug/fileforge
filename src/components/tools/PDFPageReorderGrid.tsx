@@ -164,6 +164,7 @@ export const PDFPageReorderGrid: React.FC<PDFPageReorderGridProps> = ({
   const customBlobUrlsRef = useRef<Set<string>>(new Set());
   const isMountedRef = useRef(true);
   const activeJobsRef = useRef(0);
+  const zoomRequestIdRef = useRef(0);
 
   const onOrderChangeRef = useRef(onOrderChange);
   useEffect(() => {
@@ -190,8 +191,19 @@ export const PDFPageReorderGrid: React.FC<PDFPageReorderGridProps> = ({
 
   useEffect(() => {
     isMountedRef.current = true;
+    const onWipe = () => {
+      revokeAllResources();
+      setPages([]);
+      setUndoStack([]);
+      setRedoStack([]);
+      setZoomPageId(null);
+      setZoomHighResUrl(null);
+      setError(null);
+    };
+    window.addEventListener('fileforge:wipe-memory', onWipe);
     return () => {
       isMountedRef.current = false;
+      window.removeEventListener('fileforge:wipe-memory', onWipe);
       revokeAllResources();
     };
   }, [revokeAllResources]);
@@ -281,69 +293,100 @@ export const PDFPageReorderGrid: React.FC<PDFPageReorderGridProps> = ({
     });
   };
 
-  // Progressive thumbnail renderer for any opened PDF File
+  // Progressive thumbnail renderer for any opened PDF File (batched state updates + zero-leak canvas)
   const renderThumbnailsForPdf = useCallback(
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     async (pdfFile: File, pdfDoc: any, initialCount: number) => {
-      for (let i = 1; i <= initialCount; i++) {
-        if (!isMountedRef.current || pdfDocsByFileRef.current.get(pdfFile) !== pdfDoc) break;
+      const canvas = document.createElement('canvas');
+      const pendingUpdates = new Map<number, { previewUrl: string; aspectRatio: number }>();
 
-        // eslint-disable-next-line @typescript-eslint/no-explicit-any
-        let page: any = null;
-        try {
-          page = await pdfDoc.getPage(i);
-          const unscaledViewport = page.getViewport({ scale: 1.0 });
-          const targetWidth = 150;
-          const scale = targetWidth / Math.max(1, unscaledViewport.width);
-          const viewport = page.getViewport({ scale });
+      const flushPending = () => {
+        if (pendingUpdates.size === 0 || !isMountedRef.current) return;
+        const batch = new Map(pendingUpdates);
+        pendingUpdates.clear();
+        setPages((prev) =>
+          prev.map((item) => {
+            if (item.sourceFile === pdfFile && !item.customImageFile) {
+              const upd = batch.get(item.originalIndex);
+              if (upd) {
+                return {
+                  ...item,
+                  previewUrl: upd.previewUrl,
+                  originalPreviewUrl: upd.previewUrl,
+                  aspectRatio: upd.aspectRatio,
+                };
+              }
+            }
+            return item;
+          })
+        );
+      };
 
-          const canvas = document.createElement('canvas');
-          canvas.width = Math.max(1, Math.floor(viewport.width));
-          canvas.height = Math.max(1, Math.floor(viewport.height));
-          const ctx = canvas.getContext('2d');
+      try {
+        for (let i = 1; i <= initialCount; i++) {
+          if (!isMountedRef.current || pdfDocsByFileRef.current.get(pdfFile) !== pdfDoc) break;
 
-          if (ctx) {
-            ctx.fillStyle = '#ffffff';
-            ctx.fillRect(0, 0, canvas.width, canvas.height);
+          // eslint-disable-next-line @typescript-eslint/no-explicit-any
+          let page: any = null;
+          let timeoutId: ReturnType<typeof setTimeout> | null = null;
+          try {
+            page = await pdfDoc.getPage(i);
+            const unscaledViewport = page.getViewport({ scale: 1.0 });
+            const targetWidth = 150;
+            const scale = targetWidth / Math.max(1, unscaledViewport.width);
+            const viewport = page.getViewport({ scale });
 
-            // eslint-disable-next-line @typescript-eslint/no-explicit-any
-            const renderTask = page.render({ canvas, canvasContext: ctx, viewport, background: '#ffffff' } as any);
-            await Promise.race([
-              renderTask.promise,
-              new Promise((_, reject) => setTimeout(() => reject(new Error('Render timeout')), 3500)),
-            ]);
+            canvas.width = Math.max(1, Math.floor(viewport.width));
+            canvas.height = Math.max(1, Math.floor(viewport.height));
+            const ctx = canvas.getContext('2d');
 
-            if (!isMountedRef.current) break;
-            const dataUrl = canvas.toDataURL('image/jpeg', 0.78);
-            const ratio = viewport.width / viewport.height;
+            if (ctx) {
+              ctx.fillStyle = '#ffffff';
+              ctx.fillRect(0, 0, canvas.width, canvas.height);
 
-            setPages((prev) =>
-              prev.map((item) => {
-                if (item.sourceFile === pdfFile && item.originalIndex === i - 1 && !item.customImageFile) {
-                  return {
-                    ...item,
-                    previewUrl: dataUrl,
-                    originalPreviewUrl: dataUrl,
-                    aspectRatio: ratio,
-                  };
-                }
-                return item;
-              })
-            );
+              // eslint-disable-next-line @typescript-eslint/no-explicit-any
+              const renderTask = page.render({ canvas, canvasContext: ctx, viewport, background: '#ffffff' } as any);
+              await Promise.race([
+                renderTask.promise,
+                new Promise((_, reject) => {
+                  timeoutId = setTimeout(() => {
+                    try {
+                      renderTask.cancel?.();
+                    } catch {
+                      // ignore
+                    }
+                    reject(new Error('Render timeout'));
+                  }, 3500);
+                }),
+              ]);
+
+              if (!isMountedRef.current) break;
+              const dataUrl = canvas.toDataURL('image/jpeg', 0.78);
+              const ratio = viewport.width / viewport.height;
+              pendingUpdates.set(i - 1, { previewUrl: dataUrl, aspectRatio: ratio });
+              if (pendingUpdates.size >= 4 || i === initialCount) {
+                flushPending();
+              }
+            }
+          } catch (renderErr) {
+            console.warn(`Thumbnail render fallback page ${i}:`, renderErr);
+          } finally {
+            if (timeoutId) clearTimeout(timeoutId);
+            if (page && typeof page.cleanup === 'function') {
+              page.cleanup();
+            }
           }
-        } catch (renderErr) {
-          console.warn(`Thumbnail render fallback page ${i}:`, renderErr);
-        } finally {
-          if (page && typeof page.cleanup === 'function') {
-            page.cleanup();
-          }
+
+          setLoadProgress((prev) => ({
+            current: Math.min(prev.total, prev.current + 1),
+            total: prev.total,
+          }));
+          await yieldToMain();
         }
-
-        setLoadProgress((prev) => ({
-          current: Math.min(prev.total, prev.current + 1),
-          total: prev.total,
-        }));
-        await yieldToMain();
+        flushPending();
+      } finally {
+        canvas.width = 1;
+        canvas.height = 1;
       }
     },
     []
@@ -511,13 +554,25 @@ export const PDFPageReorderGrid: React.FC<PDFPageReorderGridProps> = ({
     if (propFiles.length === 0) {
       if (importedPropFilesRef.current.size > 0) {
         const ownedTargets = new Set(propSourceOwnerMapRef.current.values());
+        for (const target of ownedTargets) {
+          const doc = pdfDocsByFileRef.current.get(target);
+          if (doc) {
+            pdfDocsByFileRef.current.delete(target);
+            void destroyPdfDocument(doc);
+          }
+        }
         setPages((prev) => {
-          const kept = prev.filter(
-            (p) =>
-              p.addedVia !== 'prop' &&
-              (!p.sourceFile || !ownedTargets.has(p.sourceFile)) &&
-              (!p.customImageFile || !ownedTargets.has(p.customImageFile))
-          );
+          const kept = prev.filter((p) => {
+            const remove =
+              p.addedVia === 'prop' ||
+              Boolean(p.sourceFile && ownedTargets.has(p.sourceFile)) ||
+              Boolean(p.customImageFile && ownedTargets.has(p.customImageFile));
+            if (remove && p.previewUrl && p.previewUrl.startsWith('blob:') && customBlobUrlsRef.current.has(p.previewUrl)) {
+              URL.revokeObjectURL(p.previewUrl);
+              customBlobUrlsRef.current.delete(p.previewUrl);
+            }
+            return !remove;
+          });
           notifyParent(kept);
           return kept;
         });
@@ -538,12 +593,24 @@ export const PDFPageReorderGrid: React.FC<PDFPageReorderGridProps> = ({
         propSourceOwnerMapRef.current.delete(rf);
       }
       if (removedOwners.size > 0) {
+        for (const owner of removedOwners) {
+          const doc = pdfDocsByFileRef.current.get(owner);
+          if (doc) {
+            pdfDocsByFileRef.current.delete(owner);
+            void destroyPdfDocument(doc);
+          }
+        }
         setPages((prev) => {
-          const kept = prev.filter(
-            (p) =>
-              (!p.sourceFile || !removedOwners.has(p.sourceFile)) &&
-              (!p.customImageFile || !removedOwners.has(p.customImageFile))
-          );
+          const kept = prev.filter((p) => {
+            const remove =
+              Boolean(p.sourceFile && removedOwners.has(p.sourceFile)) ||
+              Boolean(p.customImageFile && removedOwners.has(p.customImageFile));
+            if (remove && p.previewUrl && p.previewUrl.startsWith('blob:') && customBlobUrlsRef.current.has(p.previewUrl)) {
+              URL.revokeObjectURL(p.previewUrl);
+              customBlobUrlsRef.current.delete(p.previewUrl);
+            }
+            return !remove;
+          });
           notifyParent(kept);
           return kept;
         });
@@ -609,6 +676,7 @@ export const PDFPageReorderGrid: React.FC<PDFPageReorderGridProps> = ({
   }, [zoomPage]);
 
   const openZoomModal = useCallback(async (item: PageReorderItem) => {
+    const reqId = ++zoomRequestIdRef.current;
     setZoomPageId(item.id);
     setZoomHighResUrl(item.previewUrl);
     setIsZoomLoading(false);
@@ -622,14 +690,15 @@ export const PDFPageReorderGrid: React.FC<PDFPageReorderGridProps> = ({
       setIsZoomLoading(true);
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       let page: any = null;
+      const canvas = document.createElement('canvas');
       try {
         page = await doc.getPage(item.originalPageNumber);
+        if (zoomRequestIdRef.current !== reqId) return;
         const unscaledViewport = page.getViewport({ scale: 1.0 });
         const targetWidth = Math.min(860, window.innerWidth * 0.9);
         const scale = targetWidth / Math.max(1, unscaledViewport.width);
         const viewport = page.getViewport({ scale });
 
-        const canvas = document.createElement('canvas');
         canvas.width = Math.max(1, Math.floor(viewport.width));
         canvas.height = Math.max(1, Math.floor(viewport.height));
         const ctx = canvas.getContext('2d');
@@ -639,16 +708,21 @@ export const PDFPageReorderGrid: React.FC<PDFPageReorderGridProps> = ({
           ctx.fillRect(0, 0, canvas.width, canvas.height);
           // eslint-disable-next-line @typescript-eslint/no-explicit-any
           await (page.render({ canvas, canvasContext: ctx, viewport, background: '#ffffff' } as any) as any).promise;
+          if (zoomRequestIdRef.current !== reqId) return;
           const highRes = canvas.toDataURL('image/jpeg', 0.92);
           setZoomHighResUrl(highRes);
         }
       } catch (e) {
         console.warn('High-res render fallback:', e);
       } finally {
+        canvas.width = 1;
+        canvas.height = 1;
         if (page && typeof page.cleanup === 'function') {
           page.cleanup();
         }
-        setIsZoomLoading(false);
+        if (zoomRequestIdRef.current === reqId) {
+          setIsZoomLoading(false);
+        }
       }
     }
   }, []);
@@ -992,27 +1066,53 @@ export const PDFPageReorderGrid: React.FC<PDFPageReorderGridProps> = ({
     updatePagesWithHistory((prev) => prev.map((p) => ({ ...p, isExcluded: false })));
   };
 
-  // Manual numeric sequence apply (works on 1-based current active card positions OR original page numbers!)
+  // Manual sequence apply (handles both numeric indices AND [Blank] / [Photo] / [Doc p.N] tokens)
   const applyManualString = (str: string) => {
     setManualStr(str);
-    const parsedNumbers = str
+    const tokens = str
       .split(',')
-      .map((s) => parseInt(s.trim(), 10))
-      .filter((n) => !isNaN(n) && n > 0);
-    if (parsedNumbers.length === 0) return;
+      .map((s) => s.trim())
+      .filter(Boolean);
+    if (tokens.length === 0) return;
 
     updatePagesWithHistory((prev) => {
       const byPosition = prev.filter((p) => !p.isExcluded);
       const origLookup = new Map<number, PageReorderItem>();
-      prev.forEach((p) => {
+      const labelLookup = new Map<string, PageReorderItem[]>();
+      byPosition.forEach((p) => {
         if (p.sourceKind === 'original' && p.originalPageNumber > 0 && !origLookup.has(p.originalPageNumber)) {
           origLookup.set(p.originalPageNumber, p);
         }
+        const tokenKey =
+          p.sourceKind === 'blank'
+            ? '[Blank]'
+            : p.sourceKind === 'image'
+            ? `[${p.customImageName || p.sourceLabel || 'Photo'}]`
+            : p.sourceKind === 'pdf'
+            ? `[${p.sourceLabel || 'File'} p.${p.originalPageNumber}]`
+            : `${p.originalPageNumber}`;
+        const list = labelLookup.get(tokenKey) || [];
+        list.push(p);
+        labelLookup.set(tokenKey, list);
       });
 
+      const usedCounts = new Map<string, number>();
       const nextPages: PageReorderItem[] = [];
-      parsedNumbers.forEach((num, idx) => {
-        const match = origLookup.get(num) || byPosition[num - 1];
+      tokens.forEach((tok, idx) => {
+        let match: PageReorderItem | undefined;
+        if (tok.startsWith('[')) {
+          const list = labelLookup.get(tok);
+          if (list && list.length > 0) {
+            const used = usedCounts.get(tok) || 0;
+            match = list[used % list.length];
+            usedCounts.set(tok, used + 1);
+          }
+        } else {
+          const num = parseInt(tok, 10);
+          if (!isNaN(num) && num > 0) {
+            match = origLookup.get(num) || byPosition[num - 1];
+          }
+        }
         if (match) {
           nextPages.push({
             ...match,

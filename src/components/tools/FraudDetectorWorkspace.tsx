@@ -46,15 +46,39 @@ export const FraudDetectorWorkspace: React.FC = () => {
   const [elaAmp, setElaAmp] = useState<number>(20);
   const [isRecomputingEla, setIsRecomputingEla] = useState(false);
   const recomputeElaRef = useRef<((amp: number) => Promise<string>) | null>(null);
+  const disposeScanRef = useRef<(() => void) | null>(null);
+  const elaDebounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const elaRequestIdRef = useRef<number>(0);
+  const scanRequestIdRef = useRef<number>(0);
   const [activeElaUrl, setActiveElaUrl] = useState<string | null>(null);
 
   // Findings Filter
   const [selectedSeverity, setSelectedSeverity] = useState<'all' | 'high' | 'medium' | 'low' | 'info'>('all');
   const [showMetadataTable, setShowMetadataTable] = useState(false);
 
+  const disposePreviousScan = useCallback(() => {
+    if (elaDebounceRef.current) {
+      clearTimeout(elaDebounceRef.current);
+      elaDebounceRef.current = null;
+    }
+    elaRequestIdRef.current++;
+    recomputeElaRef.current = null;
+    if (disposeScanRef.current) {
+      try {
+        disposeScanRef.current();
+      } catch {
+        // ignore
+      }
+      disposeScanRef.current = null;
+    }
+  }, []);
+
   const handleFileChange = useCallback(async (files: File[]) => {
     if (!files || files.length === 0) return;
     const selected = files[0];
+    const reqId = ++scanRequestIdRef.current;
+    disposePreviousScan();
+
     setFile(selected);
     setReport(null);
     setErrorMsg(null);
@@ -64,61 +88,87 @@ export const FraudDetectorWorkspace: React.FC = () => {
     setProgressMsg('Initializing forensic scanner...');
 
     try {
-      const { report: scanReport, recomputeEla } = await runForensicScan(selected, {
+      const { report: scanReport, recomputeEla, dispose } = await runForensicScan(selected, {
         onProgress: (pct, msg) => {
+          if (scanRequestIdRef.current !== reqId) return;
           setProgress(pct);
           setProgressMsg(msg);
         },
         elaAmplification: 20,
       });
 
+      if (scanRequestIdRef.current !== reqId) {
+        dispose();
+        return;
+      }
       setReport(scanReport);
       setActiveElaUrl(scanReport.elaHeatmapUrl || null);
       recomputeElaRef.current = recomputeEla;
+      disposeScanRef.current = dispose;
     } catch (err: unknown) {
+      if (scanRequestIdRef.current !== reqId) return;
       console.error('Forensic scan failed:', err);
       const e = err as Error;
       setErrorMsg(e.message || 'Forensic analysis failed.');
     } finally {
-      setIsScanning(false);
+      if (scanRequestIdRef.current === reqId) {
+        setIsScanning(false);
+      }
     }
-  }, []);
+  }, [disposePreviousScan]);
+
+  const handleReset = useCallback(() => {
+    scanRequestIdRef.current++;
+    disposePreviousScan();
+    setFile(null);
+    setReport(null);
+    setErrorMsg(null);
+    setActiveElaUrl(null);
+    setProgress(0);
+    setProgressMsg('');
+    setIsScanning(false);
+    setIsRecomputingEla(false);
+  }, [disposePreviousScan]);
 
   useEffect(() => {
     const pending = consumePendingFiles(1);
     if (pending.length > 0) {
       void handleFileChange(pending);
     }
-  }, [handleFileChange]);
+    const onWipe = () => handleReset();
+    window.addEventListener('fileforge:wipe-memory', onWipe);
+    return () => {
+      window.removeEventListener('fileforge:wipe-memory', onWipe);
+      disposePreviousScan();
+    };
+  }, [handleFileChange, handleReset, disposePreviousScan]);
 
-  const handleReset = () => {
-    setFile(null);
-    setReport(null);
-    setErrorMsg(null);
-    setActiveElaUrl(null);
-    recomputeElaRef.current = null;
-    setProgress(0);
-    setProgressMsg('');
-    setIsScanning(false);
-  };
-
-  const handleAmpChange = async (newAmp: number) => {
+  const handleAmpChange = (newAmp: number) => {
     setElaAmp(newAmp);
     if (!recomputeElaRef.current) return;
+    if (elaDebounceRef.current) clearTimeout(elaDebounceRef.current);
+    const reqId = ++elaRequestIdRef.current;
     setIsRecomputingEla(true);
-    try {
-      const newUrl = await recomputeElaRef.current(newAmp);
-      setActiveElaUrl(newUrl);
-    } catch (err) {
-      console.error('Failed to recompute ELA:', err);
-    } finally {
-      setIsRecomputingEla(false);
-    }
+    elaDebounceRef.current = setTimeout(async () => {
+      if (!recomputeElaRef.current || elaRequestIdRef.current !== reqId) return;
+      try {
+        const newUrl = await recomputeElaRef.current(newAmp);
+        if (elaRequestIdRef.current === reqId) {
+          setActiveElaUrl(newUrl);
+        }
+      } catch (err) {
+        console.error('Failed to recompute ELA:', err);
+      } finally {
+        if (elaRequestIdRef.current === reqId) {
+          setIsRecomputingEla(false);
+        }
+      }
+    }, 120);
   };
 
   const copyHashToClipboard = () => {
     if (!report) return;
-    navigator.clipboard.writeText(report.file.sha256);
+    navigator.clipboard?.writeText(report.file.sha256).catch(() => {});
     setCopiedHash(true);
     setTimeout(() => setCopiedHash(false), 2000);
   };

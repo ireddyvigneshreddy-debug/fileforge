@@ -1,11 +1,13 @@
 // FileForge Pro Service Worker - Offline-First PWA Cache
-const CACHE_NAME = 'fileforge-v14';
+const CACHE_NAME = 'fileforge-v15';
 
 const STATIC_PRECACHE = [
   '/',
   '/manifest.webmanifest',
   '/manifest.json',
   '/pdf.worker.min.mjs',
+  '/tesseract/worker.min.js',
+  '/tesseract/lang/eng.traineddata.gz',
   '/icons/icon.svg',
   '/icons/icon-192.png',
   '/icons/icon-512.png',
@@ -63,89 +65,92 @@ const TOOL_SLUGS = [
   'text-diff',
 ];
 
-// Message listener for immediate takeover
+// Explicit user/app message listener for controlled SW activation
 self.addEventListener('message', (event) => {
   if (event.data && event.data.type === 'SKIP_WAITING') {
     self.skipWaiting();
   }
 });
 
-// Install: Pre-cache shell, static core assets, and all 40+ tool routes
+// Install: Pre-cache shell, static core assets, and all tool routes safely (non-atomic)
 self.addEventListener('install', (event) => {
   event.waitUntil(
-    caches
-      .open(CACHE_NAME)
-      .then(async (cache) => {
-        // 1. Critical core shell
-        await cache.addAll(STATIC_PRECACHE);
+    caches.open(CACHE_NAME).then(async (cache) => {
+      await Promise.allSettled(
+        STATIC_PRECACHE.map((url) =>
+          cache.add(new Request(url, { cache: 'reload' })).catch(() => undefined)
+        )
+      );
 
-        // 2. Pre-cache all tool pages in parallel (safe with allSettled)
-        const toolUrls = TOOL_SLUGS.map((slug) => `/tools/${slug}`);
-        await Promise.allSettled(toolUrls.map((url) => cache.add(url)));
-      })
-      .then(() => self.skipWaiting())
-      .catch((err) => {
-        console.warn('[SW] Pre-cache warning:', err);
-      })
+      const toolUrls = TOOL_SLUGS.map((slug) => `/tools/${slug}`);
+      await Promise.allSettled(
+        toolUrls.map((url) => cache.add(url).catch(() => undefined))
+      );
+    })
   );
 });
 
-// Activate: Purge any old cache versions & take control immediately
+// Activate: Purge old cache versions cleanly
 self.addEventListener('activate', (event) => {
   event.waitUntil(
     caches
       .keys()
-      .then((cacheNames) => {
-        return Promise.all(
+      .then((cacheNames) =>
+        Promise.all(
           cacheNames.map((name) => {
             if (name !== CACHE_NAME) {
-              console.log('[SW] Purging old cache version:', name);
               return caches.delete(name);
             }
+            return Promise.resolve(false);
           })
-        );
-      })
+        )
+      )
       .then(() => self.clients.claim())
   );
 });
 
-// Fetch: Smart offline caching strategy
+// Fetch: Same-origin offline caching without RSC poisoning or immutable chunk re-fetching
 self.addEventListener('fetch', (event) => {
   const { request } = event;
-
-  // Only handle GET requests
   if (request.method !== 'GET') return;
 
-  const url = new URL(request.url);
+  let url;
+  try {
+    url = new URL(request.url);
+  } catch {
+    return;
+  }
 
-  // Ignore non-http/https
+  // Only intercept same-origin http/https requests
+  if (url.origin !== self.location.origin) return;
   if (!url.protocol.startsWith('http')) return;
 
-  // 1. Navigation requests (HTML pages): Network-First so users always get the freshest version!
+  // Never cache Next.js App Router RSC payloads (avoids stale chunk/payload mismatches)
+  if (url.searchParams.has('_rsc')) return;
+
+  // 1. Navigation requests (HTML pages): Network-First with offline cache fallback
   if (request.mode === 'navigate') {
     event.respondWith(
       fetch(request)
         .then((response) => {
-          if (response && response.status === 200) {
+          if (response && response.ok) {
             const copy = response.clone();
-            caches.open(CACHE_NAME).then((cache) => cache.put(request, copy));
+            caches.open(CACHE_NAME).then((cache) => cache.put(request, copy)).catch(() => {});
           }
           return response;
         })
         .catch(async () => {
-          // Offline fallback: try exact requested page from cache
           const cachedResponse = await caches.match(request);
           if (cachedResponse) return cachedResponse;
 
-          // Try without query string
           const pathOnly = await caches.match(url.pathname);
           if (pathOnly) return pathOnly;
 
-          // Try root shell fallback '/'
           const rootFallback = await caches.match('/');
           if (rootFallback) return rootFallback;
 
           return new Response('FileForge Pro is offline and this view is not cached yet.', {
+            status: 503,
             headers: { 'Content-Type': 'text/plain' },
           });
         })
@@ -153,40 +158,15 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // 2. Static Assets (Next.js static chunks, worker files, pdfjs cmaps/fonts/wasm, images, icons)
-  const isStaticAsset =
-    url.pathname.startsWith('/_next/static/') ||
-    url.pathname.startsWith('/pdfjs/') ||
-    url.pathname.startsWith('/icons/') ||
-    url.pathname.endsWith('.js') ||
-    url.pathname.endsWith('.mjs') ||
-    url.pathname.endsWith('.wasm') ||
-    url.pathname.endsWith('.bcmap') ||
-    url.pathname.endsWith('.css') ||
-    url.pathname.endsWith('.svg') ||
-    url.pathname.endsWith('.png') ||
-    url.pathname.endsWith('.ico');
-
-  if (isStaticAsset) {
+  // 2. Immutable hashed Next.js static chunks: Cache-First (never re-fetch)
+  if (url.pathname.startsWith('/_next/static/')) {
     event.respondWith(
       caches.match(request).then((cachedResponse) => {
-        if (cachedResponse) {
-          // Return cached asset immediately and refresh cache in background
-          fetch(request)
-            .then((fresh) => {
-              if (fresh && fresh.status === 200) {
-                caches.open(CACHE_NAME).then((cache) => cache.put(request, fresh));
-              }
-            })
-            .catch(() => {});
-          return cachedResponse;
-        }
-
-        // Cache miss: fetch from network and cache
+        if (cachedResponse) return cachedResponse;
         return fetch(request).then((networkResponse) => {
-          if (networkResponse && networkResponse.status === 200) {
+          if (networkResponse && networkResponse.ok) {
             const copy = networkResponse.clone();
-            caches.open(CACHE_NAME).then((cache) => cache.put(request, copy));
+            caches.open(CACHE_NAME).then((cache) => cache.put(request, copy)).catch(() => {});
           }
           return networkResponse;
         });
@@ -195,19 +175,25 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // 3. Stale-While-Revalidate for everything else
-  event.respondWith(
-    caches.match(request).then((cached) => {
-      const networkPromise = fetch(request)
-        .then((fresh) => {
-          if (fresh && fresh.status === 200) {
-            caches.open(CACHE_NAME).then((cache) => cache.put(request, fresh.clone()));
-          }
-          return fresh;
-        })
-        .catch(() => cached);
+  // 3. Static local workers, pdfjs cmaps/fonts/wasm, tesseract wasm/traineddata, icons
+  const isStaticAsset =
+    url.pathname.startsWith('/pdfjs/') ||
+    url.pathname.startsWith('/tesseract/') ||
+    url.pathname.startsWith('/icons/') ||
+    /\.(?:js|mjs|wasm|bcmap|gz|css|svg|png|ico|ttf|pfb|woff2?)$/i.test(url.pathname);
 
-      return cached || networkPromise;
-    })
-  );
+  if (isStaticAsset) {
+    event.respondWith(
+      caches.match(request).then((cachedResponse) => {
+        if (cachedResponse) return cachedResponse;
+        return fetch(request).then((networkResponse) => {
+          if (networkResponse && networkResponse.ok) {
+            const copy = networkResponse.clone();
+            caches.open(CACHE_NAME).then((cache) => cache.put(request, copy)).catch(() => {});
+          }
+          return networkResponse;
+        });
+      })
+    );
+  }
 });

@@ -18,7 +18,140 @@ export interface OCROptions {
   signal?: AbortSignal;
 }
 
+// Managed singleton Tesseract worker with concurrency mutex & idle auto-termination
+// so repeated OCR runs are instant, never spawn overlapping 200MB workers, and release RAM when idle.
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+let sharedWorker: any = null;
+let sharedWorkerLang: string | null = null;
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+let sharedWorkerInitPromise: Promise<any> | null = null;
+let activeProgressCb: ((percent: number, status: string) => void) | null = null;
+let activeLangForLogger = 'eng';
+let idleTerminateTimer: ReturnType<typeof setTimeout> | null = null;
+let ocrJobQueue: Promise<void> = Promise.resolve();
+
+export async function terminateOcrWorker(): Promise<void> {
+  if (idleTerminateTimer) {
+    clearTimeout(idleTerminateTimer);
+    idleTerminateTimer = null;
+  }
+  const pending = sharedWorkerInitPromise;
+  sharedWorkerInitPromise = null;
+  const w = sharedWorker;
+  sharedWorker = null;
+  sharedWorkerLang = null;
+
+  if (w) {
+    try {
+      await w.terminate();
+    } catch {
+      // ignore
+    }
+  } else if (pending) {
+    try {
+      const resolved = await pending;
+      await resolved?.terminate?.();
+    } catch {
+      // ignore
+    }
+  }
+}
+
+function scheduleIdleTerminate() {
+  if (idleTerminateTimer) {
+    clearTimeout(idleTerminateTimer);
+  }
+  idleTerminateTimer = setTimeout(() => {
+    void terminateOcrWorker();
+  }, 60_000);
+}
+
+async function acquireTesseractWorker(
+  lang: string,
+  onProgress?: (percent: number, status: string) => void,
+  signal?: AbortSignal
+) {
+  signal?.throwIfAborted();
+  if (idleTerminateTimer) {
+    clearTimeout(idleTerminateTimer);
+    idleTerminateTimer = null;
+  }
+
+  activeProgressCb = onProgress ?? null;
+  activeLangForLogger = lang;
+
+  if (sharedWorker && sharedWorkerLang === lang) {
+    return sharedWorker;
+  }
+
+  // Language changed or stale init: terminate prior worker first
+  if (sharedWorker || sharedWorkerInitPromise) {
+    await terminateOcrWorker();
+    signal?.throwIfAborted();
+  }
+
+  const origin = typeof window !== 'undefined' ? window.location.origin : '';
+  const useLocalEng = lang === 'eng' && Boolean(origin);
+
+  const initPromise = (async () => {
+    onProgress?.(12, `Loading Tesseract WASM engine (${lang})...`);
+    const { createWorker } = await import('tesseract.js');
+    const worker = await createWorker(lang, 1, {
+      workerPath: origin ? `${origin}/tesseract/worker.min.js` : undefined,
+      corePath: origin ? `${origin}/tesseract` : undefined,
+      langPath: useLocalEng ? `${origin}/tesseract/lang` : undefined,
+      logger: (m) => {
+        if (m.status === 'loading tesseract core') {
+          activeProgressCb?.(16, 'Loading Tesseract WASM core...');
+        } else if (m.status === 'loading language traineddata') {
+          activeProgressCb?.(22, `Loading ${activeLangForLogger} character dictionary...`);
+        }
+      },
+    });
+    return worker;
+  })();
+
+  sharedWorkerInitPromise = initPromise;
+  try {
+    const worker = await initPromise;
+    // If cancelled or replaced during init, clean up instead of leaking
+    if (sharedWorkerInitPromise !== initPromise || signal?.aborted) {
+      await worker.terminate().catch(() => {});
+      signal?.throwIfAborted();
+      throw new DOMException('OCR worker initialization superseded', 'AbortError');
+    }
+    sharedWorker = worker;
+    sharedWorkerLang = lang;
+    sharedWorkerInitPromise = null;
+    return worker;
+  } catch (err) {
+    if (sharedWorkerInitPromise === initPromise) {
+      sharedWorkerInitPromise = null;
+    }
+    throw err;
+  }
+}
+
 export async function runClientSideOCR(
+  file: File,
+  options: OCROptions = {}
+): Promise<OCRResult> {
+  // Serialize OCR jobs so overlapping/cancelled scans never contend for WASM heap
+  const prev = ocrJobQueue;
+  let releaseQueue!: () => void;
+  ocrJobQueue = new Promise<void>((resolve) => {
+    releaseQueue = resolve;
+  });
+
+  try {
+    await prev;
+    return await executeClientSideOCR(file, options);
+  } finally {
+    releaseQueue();
+  }
+}
+
+async function executeClientSideOCR(
   file: File,
   options: OCROptions = {}
 ): Promise<OCRResult> {
@@ -32,24 +165,11 @@ export async function runClientSideOCR(
 
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   let pdfDoc: any = null;
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  let tesseractWorker: any = null;
+  let canvas: HTMLCanvasElement | null = null;
+  let aborted = false;
 
-  const ensureTesseractWorker = async () => {
-    if (tesseractWorker) return tesseractWorker;
-    options.onProgress?.(12, `Loading Tesseract WASM engine (${lang})...`);
-    const { createWorker } = await import('tesseract.js');
-    tesseractWorker = await createWorker(lang, 1, {
-      logger: (m) => {
-        if (m.status === 'loading tesseract core') {
-          options.onProgress?.(16, 'Loading Tesseract WASM core...');
-        } else if (m.status === 'loading language traineddata') {
-          options.onProgress?.(22, `Loading ${lang} character dictionary...`);
-        }
-      },
-    });
-    return tesseractWorker;
-  };
+  const ensureTesseractWorker = () =>
+    acquireTesseractWorker(lang, options.onProgress, options.signal);
 
   try {
     if (isPdf) {
@@ -63,7 +183,7 @@ export async function runClientSideOCR(
       let totalConfidence = 0;
       let confidencePages = 0;
 
-      const canvas = document.createElement('canvas');
+      canvas = document.createElement('canvas');
 
       for (let p = 1; p <= numPages; p++) {
         options.signal?.throwIfAborted();
@@ -181,14 +301,23 @@ export async function runClientSideOCR(
         URL.revokeObjectURL(imageUrl);
       }
     }
+  } catch (err) {
+    if (options.signal?.aborted || (err instanceof DOMException && err.name === 'AbortError')) {
+      aborted = true;
+    }
+    throw err;
   } finally {
     notifyProcessingActivity(false);
-    if (tesseractWorker) {
-      try {
-        await tesseractWorker.terminate();
-      } catch {
-        // ignore
-      }
+    activeProgressCb = null;
+    if (canvas) {
+      canvas.width = 1;
+      canvas.height = 1;
+      canvas = null;
+    }
+    if (aborted) {
+      await terminateOcrWorker();
+    } else if (sharedWorker) {
+      scheduleIdleTerminate();
     }
     if (pdfDoc) {
       await destroyPdfDocument(pdfDoc);

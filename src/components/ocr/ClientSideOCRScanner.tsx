@@ -39,12 +39,14 @@ export const ClientSideOCRScanner: React.FC = () => {
   const fileInputRef = useRef<HTMLInputElement>(null);
   const abortRef = useRef<AbortController | null>(null);
 
-  const handleFileSelect = React.useCallback(async (selectedFile: File, langOverride?: string, embeddedOverride?: boolean) => {
+  const handleFilesSelect = React.useCallback(async (selectedFiles: File[], langOverride?: string, embeddedOverride?: boolean) => {
+    if (!selectedFiles || selectedFiles.length === 0) return;
+    const batch = selectedFiles.slice(0, 10);
     if (abortRef.current) abortRef.current.abort();
     const controller = new AbortController();
     abortRef.current = controller;
 
-    setFile(selectedFile);
+    setFile(batch[0]);
     setResult(null);
     setErrorMsg(null);
     setIsProcessing(true);
@@ -52,16 +54,53 @@ export const ClientSideOCRScanner: React.FC = () => {
     setStatusMsg('Initializing Tesseract OCR Neural Worker...');
 
     try {
-      const ocrRes = await runClientSideOCR(selectedFile, {
-        language: langOverride ?? language,
-        preferEmbeddedPdfText: embeddedOverride ?? preferEmbedded,
-        signal: controller.signal,
-        onProgress: (pct, msg) => {
-          setProgress(pct);
-          setStatusMsg(msg);
-        },
-      });
-      setResult(ocrRes);
+      if (batch.length === 1) {
+        const ocrRes = await runClientSideOCR(batch[0], {
+          language: langOverride ?? language,
+          preferEmbeddedPdfText: embeddedOverride ?? preferEmbedded,
+          signal: controller.signal,
+          onProgress: (pct, msg) => {
+            setProgress(pct);
+            setStatusMsg(msg);
+          },
+        });
+        setResult(ocrRes);
+      } else {
+        const texts: string[] = [];
+        let totalWords = 0;
+        let totalLines = 0;
+        let totalPages = 0;
+        let confSum = 0;
+
+        for (let i = 0; i < batch.length; i++) {
+          controller.signal.throwIfAborted();
+          const f = batch[i];
+          const res = await runClientSideOCR(f, {
+            language: langOverride ?? language,
+            preferEmbeddedPdfText: embeddedOverride ?? preferEmbedded,
+            signal: controller.signal,
+            onProgress: (pct, msg) => {
+              const overall = Math.round(((i + pct / 100) / batch.length) * 100);
+              setProgress(overall);
+              setStatusMsg(`[${i + 1}/${batch.length} ${f.name}] ${msg}`);
+            },
+          });
+          texts.push(`=== ${f.name} ===\n${res.text}`);
+          totalWords += res.wordCount;
+          totalLines += res.lineCount;
+          totalPages += res.pageCount;
+          confSum += res.confidence;
+        }
+
+        setResult({
+          text: texts.join('\n\n'),
+          confidence: Math.round(confSum / batch.length),
+          wordCount: totalWords,
+          lineCount: totalLines,
+          pageCount: totalPages,
+          fileName: `${batch.length}-files-ocr-batch`,
+        });
+      }
     } catch (err: unknown) {
       if ((err instanceof DOMException && err.name === 'AbortError') || controller.signal.aborted) {
         return;
@@ -74,15 +113,32 @@ export const ClientSideOCRScanner: React.FC = () => {
     }
   }, [language, preferEmbedded]);
 
+  const handleFilesSelectRef = useRef(handleFilesSelect);
+  handleFilesSelectRef.current = handleFilesSelect;
+
   useEffect(() => {
-    const pending = consumePendingFiles(1);
+    const pending = consumePendingFiles(10);
     if (pending.length > 0) {
-      void handleFileSelect(pending[0]);
+      void handleFilesSelectRef.current(pending);
     }
+    const onWipe = () => {
+      if (abortRef.current) {
+        abortRef.current.abort();
+        abortRef.current = null;
+      }
+      setFile(null);
+      setResult(null);
+      setErrorMsg(null);
+      setIsProcessing(false);
+      setProgress(0);
+      setStatusMsg('');
+    };
+    window.addEventListener('fileforge:wipe-memory', onWipe);
     return () => {
+      window.removeEventListener('fileforge:wipe-memory', onWipe);
       if (abortRef.current) abortRef.current.abort();
     };
-  }, [handleFileSelect]);
+  }, []);
 
   const handleCancel = () => {
     if (abortRef.current) {
@@ -96,7 +152,7 @@ export const ClientSideOCRScanner: React.FC = () => {
 
   const copyText = () => {
     if (!result) return;
-    navigator.clipboard.writeText(result.text);
+    navigator.clipboard?.writeText(result.text).catch(() => {});
     setCopied(true);
     setTimeout(() => setCopied(false), 1500);
   };
@@ -109,7 +165,7 @@ export const ClientSideOCRScanner: React.FC = () => {
     a.href = url;
     a.download = `ocr-extracted-${result.fileName.replace(/\.[^/.]+$/, '')}.txt`;
     a.click();
-    URL.revokeObjectURL(url);
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
   };
 
   return (
@@ -177,10 +233,11 @@ export const ClientSideOCRScanner: React.FC = () => {
           <input
             ref={fileInputRef}
             type="file"
+            multiple
             accept="image/*,.pdf,application/pdf"
             onChange={(e) => {
-              const f = e.target.files?.[0];
-              if (f) void handleFileSelect(f);
+              const selected = Array.from(e.target.files || []);
+              if (selected.length > 0) void handleFilesSelect(selected);
               e.target.value = '';
             }}
             className="hidden"

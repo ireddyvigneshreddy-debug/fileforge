@@ -17,6 +17,7 @@ import {
 import * as PDFEngine from '@/lib/pdf-engine';
 import * as ImageEngine from '@/lib/image-engine';
 import * as ArchiveEngine from '@/lib/archive-engine';
+import * as DocEngine from '@/lib/document-engine';
 import { consumePendingFiles } from '@/lib/pending-file-store';
 
 interface PipelineStep {
@@ -63,7 +64,22 @@ export const BatchPipelineStudio: React.FC = () => {
     if (pending.length > 0) {
       setFiles(pending);
     }
+    const onWipe = () => {
+      if (abortRef.current) {
+        abortRef.current.abort();
+        abortRef.current = null;
+      }
+      revokeAllUrls();
+      setFiles([]);
+      setOutputZip(null);
+      setErrorMsg(null);
+      setIsProcessing(false);
+      setProgress(0);
+      setStatusMsg('');
+    };
+    window.addEventListener('fileforge:wipe-memory', onWipe);
     return () => {
+      window.removeEventListener('fileforge:wipe-memory', onWipe);
       revokeAllUrls();
       if (abortRef.current) abortRef.current.abort();
     };
@@ -150,8 +166,31 @@ export const BatchPipelineStudio: React.FC = () => {
         setStatusMsg(`Processing ${i + 1}/${files.length}: ${currentName}...`);
         setProgress(basePct + 5);
 
-        const isPdf = currentName.toLowerCase().endsWith('.pdf') || currentFile.type === 'application/pdf';
+        let isPdf = currentName.toLowerCase().endsWith('.pdf') || currentFile.type === 'application/pdf';
         const isImg = currentFile.type.startsWith('image/');
+        const lowerName = currentName.toLowerCase();
+
+        // Convert supported documents (.docx, .pptx, .xlsx, .md, .txt) to PDF so pipeline steps apply cleanly
+        if (!isPdf && !isImg) {
+          let convertedPdf: Blob | null = null;
+          if (lowerName.endsWith('.docx')) {
+            convertedPdf = await DocEngine.docxToPdf(currentFile);
+          } else if (lowerName.endsWith('.pptx')) {
+            convertedPdf = await DocEngine.pptxToPdf(currentFile);
+          } else if (lowerName.endsWith('.xlsx') || lowerName.endsWith('.xls')) {
+            convertedPdf = await DocEngine.excelToPdf(currentFile);
+          } else if (lowerName.endsWith('.md') || lowerName.endsWith('.markdown')) {
+            convertedPdf = await DocEngine.markdownToPdf(await currentFile.text(), { title: currentName });
+          } else if (lowerName.endsWith('.txt') || lowerName.endsWith('.log') || lowerName.endsWith('.json') || lowerName.endsWith('.csv')) {
+            convertedPdf = await PDFEngine.textToPDF(await currentFile.text(), { title: currentName });
+          }
+          if (convertedPdf) {
+            currentBlob = convertedPdf;
+            currentName = `${currentName.replace(/\.[^/.]+$/, '')}.pdf`;
+            currentFile = new File([convertedPdf], currentName, { type: 'application/pdf' });
+            isPdf = true;
+          }
+        }
 
         // Step 1: Compress
         const compressStep = steps.find((s) => s.id === 'compress');

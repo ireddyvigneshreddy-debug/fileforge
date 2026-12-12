@@ -1,5 +1,8 @@
 import JSZip from 'jszip';
 
+const yieldToMain = (): Promise<void> =>
+  new Promise((resolve) => setTimeout(resolve, 0));
+
 export interface ZipEntryInfo {
   name: string;
   dir: boolean;
@@ -26,7 +29,8 @@ export async function createZipArchive(
   const seenNames = new Map<string, number>();
   let hasCompressible = false;
 
-  for (const file of files) {
+  for (let i = 0; i < files.length; i++) {
+    const file = files[i];
     let name = file.name;
     const count = seenNames.get(name) || 0;
     if (count > 0) {
@@ -43,6 +47,7 @@ export async function createZipArchive(
       compression: isComp ? 'STORE' : 'DEFLATE',
       compressionOptions: isComp ? undefined : { level },
     });
+    if ((i + 1) % 5 === 0) await yieldToMain();
   }
 
   const zipBlob = await zip.generateAsync({
@@ -82,19 +87,33 @@ export async function extractAllFromZip(
   const zip = await JSZip.loadAsync(buffer);
   const extracted: { name: string; blob: Blob; url: string; size: number }[] = [];
 
-  for (const [filename, zipEntry] of Object.entries(zip.files)) {
-    if (zipEntry.dir) continue;
-    const blob = await zipEntry.async('blob');
-    const url = URL.createObjectURL(blob);
-    extracted.push({
-      name: filename,
-      blob,
-      url,
-      size: blob.size,
-    });
+  try {
+    const entries = Object.entries(zip.files);
+    for (let i = 0; i < entries.length; i++) {
+      const [filename, zipEntry] = entries[i];
+      if (zipEntry.dir) continue;
+      const blob = await zipEntry.async('blob');
+      const url = URL.createObjectURL(blob);
+      extracted.push({
+        name: filename,
+        blob,
+        url,
+        size: blob.size,
+      });
+      if ((i + 1) % 8 === 0) await yieldToMain();
+    }
+    return extracted;
+  } catch (err) {
+    // Never leak Object URLs created prior to a mid-archive failure
+    for (const item of extracted) {
+      try {
+        URL.revokeObjectURL(item.url);
+      } catch {
+        // ignore
+      }
+    }
+    throw err;
   }
-
-  return extracted;
 }
 
 // 4. COMPRESS SINGLE FILE WITH GZIP STREAM
@@ -156,7 +175,8 @@ export async function createZipFromBlobs(
   const seenNames = new Map<string, number>();
   let hasCompressible = false;
 
-  for (const item of items) {
+  for (let i = 0; i < items.length; i++) {
+    const item = items[i];
     let name = item.name;
     const count = seenNames.get(name) || 0;
     if (count > 0) {
@@ -175,6 +195,7 @@ export async function createZipFromBlobs(
       compression: isComp ? 'STORE' : 'DEFLATE',
       compressionOptions: isComp ? undefined : { level },
     });
+    if ((i + 1) % 5 === 0) await yieldToMain();
   }
 
   return await zip.generateAsync({

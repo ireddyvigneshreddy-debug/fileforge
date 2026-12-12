@@ -30,6 +30,7 @@ export const AutoPurgeSecurityModal: React.FC<AutoPurgeSecurityModalProps> = ({
     setPurgeInterval(mins);
     if (typeof window !== 'undefined') {
       localStorage.setItem('fileforge_purge_interval', mins.toString());
+      window.dispatchEvent(new CustomEvent('fileforge:purge-interval-changed', { detail: { mins } }));
     }
   };
 

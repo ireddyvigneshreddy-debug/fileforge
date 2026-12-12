@@ -151,8 +151,8 @@ export async function computeErrorLevelAnalysis(
   // 3. Re-load compressed JPEG
   const recompressedImg = await createImageBitmap(jpegBlob);
   let compImageData: ImageData;
+  const compCanvas = document.createElement('canvas');
   try {
-    const compCanvas = document.createElement('canvas');
     compCanvas.width = width;
     compCanvas.height = height;
     const compCtx = compCanvas.getContext('2d', { willReadFrequently: true });
@@ -160,74 +160,75 @@ export async function computeErrorLevelAnalysis(
     compCtx.drawImage(recompressedImg, 0, 0);
     compImageData = compCtx.getImageData(0, 0, width, height);
   } finally {
+    compCanvas.width = 1;
+    compCanvas.height = 1;
     if (typeof recompressedImg.close === 'function') recompressedImg.close();
   }
 
   // 4. Compute pixel difference and amplify into False-Color Forensic Heatmap
   const heatCanvas = document.createElement('canvas');
-  heatCanvas.width = width;
-  heatCanvas.height = height;
-  const heatCtx = heatCanvas.getContext('2d');
-  if (!heatCtx) throw new Error('Failed to get context for heat canvas');
-  const heatImageData = heatCtx.createImageData(width, height);
+  try {
+    heatCanvas.width = width;
+    heatCanvas.height = height;
+    const heatCtx = heatCanvas.getContext('2d');
+    if (!heatCtx) throw new Error('Failed to get context for heat canvas');
+    const heatImageData = heatCtx.createImageData(width, height);
 
-  const orig = originalImageData.data;
-  const comp = compImageData.data;
-  const heat = heatImageData.data;
-  const totalPixels = width * height;
+    const orig = originalImageData.data;
+    const comp = compImageData.data;
+    const heat = heatImageData.data;
+    const totalPixels = width * height;
 
-  let totalDiff = 0;
-  let maxDiff = 0;
+    let totalDiff = 0;
+    let maxDiff = 0;
 
-  for (let i = 0; i < orig.length; i += 4) {
-    const dr = Math.abs(orig[i] - comp[i]);
-    const dg = Math.abs(orig[i + 1] - comp[i + 1]);
-    const db = Math.abs(orig[i + 2] - comp[i + 2]);
-    const diff = (dr + dg + db) / 3;
+    for (let i = 0; i < orig.length; i += 4) {
+      const dr = Math.abs(orig[i] - comp[i]);
+      const dg = Math.abs(orig[i + 1] - comp[i + 1]);
+      const db = Math.abs(orig[i + 2] - comp[i + 2]);
+      const diff = (dr + dg + db) / 3;
 
-    totalDiff += diff;
-    if (diff > maxDiff) maxDiff = diff;
+      totalDiff += diff;
+      if (diff > maxDiff) maxDiff = diff;
 
-    // Amplify difference
-    const amp = Math.min(255, diff * amplification);
+      const amp = Math.min(255, diff * amplification);
 
-    // False color mapping:
-    // Low diff (< 40): deep midnight blue / slate (homogeneous untouched areas)
-    // Mid diff (40 - 120): cyan / emerald (standard text/edge contours)
-    // High diff (120 - 200): amber / bright orange (different compression grade)
-    // Extreme diff (> 200): neon rose / hot magenta (spliced/inserted stamps or edits)
-    if (amp < 35) {
-      heat[i] = Math.round(amp * 0.4); // R
-      heat[i + 1] = Math.round(amp * 0.7); // G
-      heat[i + 2] = Math.round(amp * 1.8); // B
-    } else if (amp < 110) {
-      heat[i] = 10;
-      heat[i + 1] = Math.min(255, Math.round(amp * 1.6));
-      heat[i + 2] = 230;
-    } else if (amp < 190) {
-      heat[i] = 255;
-      heat[i + 1] = Math.round(amp * 0.85);
-      heat[i + 2] = 20;
-    } else {
-      heat[i] = 255;
-      heat[i + 1] = 40;
-      heat[i + 2] = 120;
+      if (amp < 35) {
+        heat[i] = Math.round(amp * 0.4);
+        heat[i + 1] = Math.round(amp * 0.7);
+        heat[i + 2] = Math.round(amp * 1.8);
+      } else if (amp < 110) {
+        heat[i] = 10;
+        heat[i + 1] = Math.min(255, Math.round(amp * 1.6));
+        heat[i + 2] = 230;
+      } else if (amp < 190) {
+        heat[i] = 255;
+        heat[i + 1] = Math.round(amp * 0.85);
+        heat[i + 2] = 20;
+      } else {
+        heat[i] = 255;
+        heat[i + 1] = 40;
+        heat[i + 2] = 120;
+      }
+      heat[i + 3] = 255;
     }
-    heat[i + 3] = 255; // Alpha
+
+    heatCtx.putImageData(heatImageData, 0, 0);
+
+    const meanError = totalPixels > 0 ? totalDiff / totalPixels : 0;
+    const heatmapDataUrl = heatCanvas.toDataURL('image/png');
+    const originalDataUrl = sourceCanvas.toDataURL('image/png');
+
+    return {
+      heatmapDataUrl,
+      originalDataUrl,
+      meanError,
+      maxError: maxDiff,
+    };
+  } finally {
+    heatCanvas.width = 1;
+    heatCanvas.height = 1;
   }
-
-  heatCtx.putImageData(heatImageData, 0, 0);
-
-  const meanError = totalPixels > 0 ? totalDiff / totalPixels : 0;
-  const heatmapDataUrl = heatCanvas.toDataURL('image/png');
-  const originalDataUrl = sourceCanvas.toDataURL('image/png');
-
-  return {
-    heatmapDataUrl,
-    originalDataUrl,
-    meanError,
-    maxError: maxDiff,
-  };
 }
 
 /**
@@ -242,6 +243,7 @@ export async function runForensicScan(
 ): Promise<{
   report: ForensicAnalysisReport;
   recomputeEla: (amplification: number) => Promise<string>;
+  dispose: () => void;
 }> {
   const onProgress = options?.onProgress || (() => {});
   const elaAmp = options?.elaAmplification || 20;
@@ -320,8 +322,14 @@ export async function runForensicScan(
     });
   }
 
-  // Raw Latin1 string decode (1 byte = 1 char, preserves all binary offsets)
-  const rawText = new TextDecoder('latin1').decode(bytes);
+  // Raw Latin1 string decode (cap full decode at 25MB to prevent giant string OOM on huge PDFs)
+  const decoder = new TextDecoder('latin1');
+  const rawText =
+    bytes.length <= 25 * 1024 * 1024
+      ? decoder.decode(bytes)
+      : decoder.decode(bytes.subarray(0, 6 * 1024 * 1024)) +
+        '\n' +
+        decoder.decode(bytes.subarray(bytes.length - 6 * 1024 * 1024));
 
   // Metadata summary structure
   const metadata: DocumentMetadataSummary = {
@@ -815,8 +823,9 @@ export async function runForensicScan(
 
     // Load image into canvas for ELA
     if (typeof document !== 'undefined') {
+      let bmp: ImageBitmap | null = null;
       try {
-        const bmp = await createImageBitmap(file);
+        bmp = await createImageBitmap(file);
         metadata.imageWidth = bmp.width;
         metadata.imageHeight = bmp.height;
 
@@ -843,6 +852,10 @@ export async function runForensicScan(
         }
       } catch (imgErr) {
         console.warn('Failed to rasterize image for ELA:', imgErr);
+      } finally {
+        if (bmp && typeof bmp.close === 'function') {
+          bmp.close();
+        }
       }
     }
   }
@@ -941,14 +954,22 @@ export async function runForensicScan(
 
   onProgress(100, 'Forensic scan complete.');
 
-  // Return report along with dynamic recompute function for the interactive ELA slider
+  // Return report along with dynamic recompute & explicit dispose to free canvas memory
   const recomputeEla = async (amplification: number): Promise<string> => {
     if (!cachedSourceCanvas) return elaHeatmapUrl || '';
     const res = await computeErrorLevelAnalysis(cachedSourceCanvas, amplification);
     return res.heatmapDataUrl;
   };
 
-  return { report, recomputeEla };
+  const dispose = () => {
+    if (cachedSourceCanvas) {
+      cachedSourceCanvas.width = 1;
+      cachedSourceCanvas.height = 1;
+      cachedSourceCanvas = null;
+    }
+  };
+
+  return { report, recomputeEla, dispose };
 }
 
 /**
@@ -1135,50 +1156,87 @@ export async function generateForensicReportPdf(report: ForensicAnalysisReport):
   });
   y -= 18;
 
-  for (const finding of report.findings) {
-    if (y < 90) {
-      page = pdfDoc.addPage([595.28, 841.89]);
-      drawHeader();
+    const wrapWords = (text: string, maxChars: number): string[] => {
+      const clean = sanitizeForPdf(text);
+      if (!clean) return [''];
+      const words = clean.split(/\s+/);
+      const out: string[] = [];
+      let cur = '';
+      for (const word of words) {
+        if (!cur) {
+          cur = word.length > maxChars ? word.slice(0, maxChars) : word;
+        } else if (cur.length + 1 + word.length <= maxChars) {
+          cur += ' ' + word;
+        } else {
+          out.push(cur);
+          cur = word.length > maxChars ? word.slice(0, maxChars) : word;
+        }
+      }
+      if (cur) out.push(cur);
+      return out.length > 0 ? out : [''];
+    };
+
+    for (const finding of report.findings) {
+      if (y < 110) {
+        page = pdfDoc.addPage([595.28, 841.89]);
+        drawHeader();
+      }
+
+      const sevColor =
+        finding.severity === 'high'
+          ? rgb(0.85, 0.15, 0.15)
+          : finding.severity === 'medium'
+          ? rgb(0.8, 0.5, 0.05)
+          : finding.severity === 'low'
+          ? rgb(0.2, 0.5, 0.8)
+          : rgb(0.3, 0.6, 0.4);
+
+      for (const titleLine of wrapWords(`[${finding.severity.toUpperCase()}] ${finding.title}`, 86)) {
+        if (y < 75) {
+          page = pdfDoc.addPage([595.28, 841.89]);
+          drawHeader();
+        }
+        page.drawText(titleLine, {
+          x: 45,
+          y,
+          size: 9.5,
+          font: fontBold,
+          color: sevColor,
+        });
+        y -= 13;
+      }
+
+      for (const evLine of wrapWords(`Evidence: ${finding.evidence}`, 92)) {
+        if (y < 75) {
+          page = pdfDoc.addPage([595.28, 841.89]);
+          drawHeader();
+        }
+        page.drawText(evLine, {
+          x: 55,
+          y,
+          size: 8,
+          font: fontMono,
+          color: rgb(0.35, 0.35, 0.4),
+        });
+        y -= 11;
+      }
+
+      for (const exLine of wrapWords(`Note: ${finding.explanation}`, 102)) {
+        if (y < 75) {
+          page = pdfDoc.addPage([595.28, 841.89]);
+          drawHeader();
+        }
+        page.drawText(exLine, {
+          x: 55,
+          y,
+          size: 8,
+          font: fontRegular,
+          color: rgb(0.4, 0.45, 0.5),
+        });
+        y -= 11;
+      }
+      y -= 8;
     }
-
-    const sevColor =
-      finding.severity === 'high'
-        ? rgb(0.85, 0.15, 0.15)
-        : finding.severity === 'medium'
-        ? rgb(0.8, 0.5, 0.05)
-        : finding.severity === 'low'
-        ? rgb(0.2, 0.5, 0.8)
-        : rgb(0.3, 0.6, 0.4);
-
-    page.drawText(sanitizeForPdf(`[${finding.severity.toUpperCase()}] ${finding.title}`).slice(0, 95), {
-      x: 45,
-      y,
-      size: 9.5,
-      font: fontBold,
-      color: sevColor,
-    });
-    y -= 13;
-
-    const evidenceText = sanitizeForPdf(`Evidence: ${finding.evidence}`);
-    page.drawText(evidenceText.length > 105 ? evidenceText.slice(0, 102) + '...' : evidenceText, {
-      x: 55,
-      y,
-      size: 8,
-      font: fontMono,
-      color: rgb(0.35, 0.35, 0.4),
-    });
-    y -= 12;
-
-    const expl = sanitizeForPdf(`Note: ${finding.explanation}`);
-    page.drawText(expl.length > 115 ? expl.slice(0, 112) + '...' : expl, {
-      x: 55,
-      y,
-      size: 8,
-      font: fontRegular,
-      color: rgb(0.4, 0.45, 0.5),
-    });
-    y -= 16;
-  }
 
   // Legal Disclaimer on bottom of page
   if (y < 70) {

@@ -1,16 +1,23 @@
 import QRCode from 'qrcode';
 
-// 1. CALCULATE FILE HASHES (Web Crypto API)
+// 1. CALCULATE FILE HASHES (Web Crypto API - sequential passes to avoid 3x memory pressure on huge files)
 export async function calculateFileHashes(
   file: File
 ): Promise<{ sha256: string; sha512: string; sha1: string; size: number }> {
-  const buffer = await file.arrayBuffer();
+  const MAX_WEBCRYPTO_SIZE = 512 * 1024 * 1024; // 512 MB safe ArrayBuffer ceiling
+  if (file.size > MAX_WEBCRYPTO_SIZE) {
+    throw new Error(
+      `File size (${(file.size / (1024 * 1024)).toFixed(0)} MB) exceeds browser ArrayBuffer limit (512 MB) for in-memory hashing.`
+    );
+  }
 
-  const [sha256Buffer, sha512Buffer, sha1Buffer] = await Promise.all([
-    crypto.subtle.digest('SHA-256', buffer),
-    crypto.subtle.digest('SHA-512', buffer),
-    crypto.subtle.digest('SHA-1', buffer),
-  ]);
+  let buffer: ArrayBuffer | null = await file.arrayBuffer();
+  const sha256Buffer = await crypto.subtle.digest('SHA-256', buffer);
+  await new Promise((r) => setTimeout(r, 0));
+  const sha512Buffer = await crypto.subtle.digest('SHA-512', buffer);
+  await new Promise((r) => setTimeout(r, 0));
+  const sha1Buffer = await crypto.subtle.digest('SHA-1', buffer);
+  buffer = null;
 
   const toHex = (buf: ArrayBuffer) =>
     Array.from(new Uint8Array(buf))

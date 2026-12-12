@@ -795,9 +795,12 @@ export async function compressPDF(
       }
     }
 
-    // Never return a file larger than original in non-target smart mode
-    if (!isTargetMode && bestVectorBytes && bestVectorBytes.length < bestBytes.length) {
-      bestBytes = bestVectorBytes;
+    // Never return a file larger than original/Stage-1 in non-target smart mode,
+    // and in target mode pick Stage-1 vector output if it is smaller than unreachable raster output
+    if (bestVectorBytes && bestVectorBytes.length < bestBytes.length) {
+      if (!isTargetMode || bestBytes.length > targetBytes) {
+        bestBytes = bestVectorBytes;
+      }
     }
 
     let finalBytes: Uint8Array = bestBytes;
@@ -1545,46 +1548,51 @@ export async function unlockPDF(
     const unlockedPdf = await PDFDocument.create();
     const canvas = document.createElement('canvas');
 
-    for (let i = 1; i <= numPages; i++) {
-      options.signal?.throwIfAborted();
-      options.onProgress?.(
-        Math.round(20 + (i / numPages) * 72),
-        `Decrypting & reconstructing page ${i} of ${numPages}...`
-      );
-
-      const page = await pdfDoc.getPage(i);
-      const origVp = page.getViewport({ scale: 1.0 });
-      const maxOrigDim = Math.max(origVp.width, origVp.height);
-      const renderScale = Math.min(2.2, Math.max(1.2, 2200 / Math.max(1, maxOrigDim)));
-      const renderVp = page.getViewport({ scale: renderScale });
-
-      canvas.width = Math.max(1, Math.floor(renderVp.width));
-      canvas.height = Math.max(1, Math.floor(renderVp.height));
-      const ctx = canvas.getContext('2d', { alpha: false });
-      if (!ctx) {
-        page.cleanup();
-        throw new Error('Canvas 2D context unavailable');
-      }
-
-      ctx.fillStyle = '#ffffff';
-      ctx.fillRect(0, 0, canvas.width, canvas.height);
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      await page.render({ canvas, canvasContext: ctx, viewport: renderVp, background: '#ffffff' } as any).promise;
-      page.cleanup();
-
-      const blob = await new Promise<Blob>((resolve, reject) => {
-        canvas.toBlob(
-          (b) => (b ? resolve(b) : reject(new Error('Failed to export decrypted page'))),
-          'image/jpeg',
-          0.93
+    try {
+      for (let i = 1; i <= numPages; i++) {
+        options.signal?.throwIfAborted();
+        options.onProgress?.(
+          Math.round(20 + (i / numPages) * 72),
+          `Decrypting & reconstructing page ${i} of ${numPages}...`
         );
-      });
 
-      const imgBytes = new Uint8Array(await blob.arrayBuffer());
-      const embedded = await unlockedPdf.embedJpg(imgBytes);
-      const newPage = unlockedPdf.addPage([origVp.width, origVp.height]);
-      newPage.drawImage(embedded, { x: 0, y: 0, width: origVp.width, height: origVp.height });
-      await yieldToMain();
+        const page = await pdfDoc.getPage(i);
+        const origVp = page.getViewport({ scale: 1.0 });
+        const maxOrigDim = Math.max(origVp.width, origVp.height);
+        const renderScale = Math.min(2.2, Math.max(0.4, 2200 / Math.max(1, maxOrigDim)));
+        const renderVp = page.getViewport({ scale: renderScale });
+
+        canvas.width = Math.max(1, Math.floor(renderVp.width));
+        canvas.height = Math.max(1, Math.floor(renderVp.height));
+        const ctx = canvas.getContext('2d', { alpha: false });
+        if (!ctx) {
+          page.cleanup();
+          throw new Error('Canvas 2D context unavailable');
+        }
+
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        await page.render({ canvas, canvasContext: ctx, viewport: renderVp, background: '#ffffff' } as any).promise;
+        page.cleanup();
+
+        const blob = await new Promise<Blob>((resolve, reject) => {
+          canvas.toBlob(
+            (b) => (b ? resolve(b) : reject(new Error('Failed to export decrypted page'))),
+            'image/jpeg',
+            0.93
+          );
+        });
+
+        const imgBytes = new Uint8Array(await blob.arrayBuffer());
+        const embedded = await unlockedPdf.embedJpg(imgBytes);
+        const newPage = unlockedPdf.addPage([origVp.width, origVp.height]);
+        newPage.drawImage(embedded, { x: 0, y: 0, width: origVp.width, height: origVp.height });
+        await yieldToMain();
+      }
+    } finally {
+      canvas.width = 1;
+      canvas.height = 1;
     }
 
     options.onProgress?.(96, 'Saving unlocked PDF...');
@@ -1625,6 +1633,8 @@ export async function grayscalePDF(
   const workerBridge = new CompressionWorkerBridge();
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   let pdfDoc: any = null;
+  let reusableCanvas: HTMLCanvasElement | null = null;
+  let reusableOffscreen: OffscreenCanvas | null = null;
 
   try {
     const opened = await openPdfDocument(arrayBuffer);
@@ -1632,8 +1642,6 @@ export async function grayscalePDF(
     options.signal?.throwIfAborted();
     const numPages = pdfDoc.numPages;
     const newPdfDoc = await PDFDocument.create();
-
-    let reusableCanvas: HTMLCanvasElement | null = null;
 
     for (let i = 1; i <= numPages; i++) {
       options.signal?.throwIfAborted();
@@ -1643,7 +1651,7 @@ export async function grayscalePDF(
       const page = await pdfDoc.getPage(i);
       const origVp = page.getViewport({ scale: 1.0 });
       const maxDim = Math.max(origVp.width, origVp.height);
-      const scale = Math.min(1.85, Math.max(1.0, 2000 / Math.max(1, maxDim)));
+      const scale = Math.min(1.85, Math.max(0.4, 2000 / Math.max(1, maxDim)));
       const renderVp = page.getViewport({ scale });
 
       const w = Math.max(1, Math.floor(renderVp.width));
@@ -1651,8 +1659,12 @@ export async function grayscalePDF(
 
       let bitmap: ImageBitmap;
       if (typeof OffscreenCanvas !== 'undefined') {
-        const offscreen = new OffscreenCanvas(w, h);
-        const ctx = offscreen.getContext('2d', { alpha: false });
+        if (!reusableOffscreen) reusableOffscreen = new OffscreenCanvas(w, h);
+        else {
+          if (reusableOffscreen.width !== w) reusableOffscreen.width = w;
+          if (reusableOffscreen.height !== h) reusableOffscreen.height = h;
+        }
+        const ctx = reusableOffscreen.getContext('2d', { alpha: false });
         if (!ctx) {
           page.cleanup();
           throw new Error('OffscreenCanvas 2D context unavailable');
@@ -1662,7 +1674,7 @@ export async function grayscalePDF(
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
         await page.render({ canvas: null, canvasContext: ctx, viewport: renderVp, intent: 'display', background: '#ffffff' } as any).promise;
         page.cleanup();
-        bitmap = offscreen.transferToImageBitmap();
+        bitmap = reusableOffscreen.transferToImageBitmap();
       } else {
         if (!reusableCanvas) reusableCanvas = document.createElement('canvas');
         reusableCanvas.width = w;
@@ -1707,6 +1719,16 @@ export async function grayscalePDF(
   } finally {
     notifyProcessingActivity(false);
     workerBridge.terminate();
+    if (reusableCanvas) {
+      reusableCanvas.width = 1;
+      reusableCanvas.height = 1;
+      reusableCanvas = null;
+    }
+    if (reusableOffscreen) {
+      reusableOffscreen.width = 1;
+      reusableOffscreen.height = 1;
+      reusableOffscreen = null;
+    }
     if (pdfDoc) {
       await destroyPdfDocument(pdfDoc);
     }
@@ -1852,68 +1874,82 @@ export async function pdfToImages(
     const canvas = document.createElement('canvas');
     const MAX_EXPORT_DIM = 4096;
 
-    for (let i = 1; i <= numPages; i++) {
-      signal?.throwIfAborted();
-      const pct = Math.round(15 + (i / numPages) * 75);
-      onProgress?.(pct, `Exporting page ${i} of ${numPages} as ${ext.toUpperCase()}...`);
+    try {
+      for (let i = 1; i <= numPages; i++) {
+        signal?.throwIfAborted();
+        const pct = Math.round(15 + (i / numPages) * 75);
+        onProgress?.(pct, `Exporting page ${i} of ${numPages} as ${ext.toUpperCase()}...`);
 
-      const page = await pdfDoc.getPage(i);
-      const baseVp = page.getViewport({ scale: 1.0 });
-      const maxDim = Math.max(baseVp.width, baseVp.height);
-      const safeScale = Math.min(scale, MAX_EXPORT_DIM / Math.max(1, maxDim));
-      const viewport = page.getViewport({ scale: safeScale });
+        const page = await pdfDoc.getPage(i);
+        const baseVp = page.getViewport({ scale: 1.0 });
+        const maxDim = Math.max(baseVp.width, baseVp.height);
+        const safeScale = Math.min(scale, MAX_EXPORT_DIM / Math.max(1, maxDim));
+        const viewport = page.getViewport({ scale: safeScale });
 
-      canvas.width = Math.max(1, Math.floor(viewport.width));
-      canvas.height = Math.max(1, Math.floor(viewport.height));
-      const useAlpha = format === 'image/png' && transparentPng;
-      const ctx = canvas.getContext('2d');
-      if (!ctx) {
+        canvas.width = Math.max(1, Math.floor(viewport.width));
+        canvas.height = Math.max(1, Math.floor(viewport.height));
+        const useAlpha = format === 'image/png' && transparentPng;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+          page.cleanup();
+          continue;
+        }
+
+        if (useAlpha) {
+          ctx.clearRect(0, 0, canvas.width, canvas.height);
+        } else {
+          ctx.fillStyle = '#ffffff';
+          ctx.fillRect(0, 0, canvas.width, canvas.height);
+        }
+
+        await page.render({
+          canvas,
+          canvasContext: ctx,
+          viewport,
+          background: useAlpha ? 'rgba(0,0,0,0)' : '#ffffff',
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        } as any).promise;
         page.cleanup();
-        continue;
+
+        const blob = await new Promise<Blob>((resolve, reject) => {
+          canvas.toBlob(
+            (b) => {
+              if (b) resolve(b);
+              else reject(new Error('Canvas export failed'));
+            },
+            format,
+            0.93
+          );
+        });
+
+        const pageFileName = `${baseName}-page-${i}.${ext}`;
+        const url = URL.createObjectURL(blob);
+        images.push({ pageNum: i, blob, url, name: pageFileName });
+
+        const imgBuffer = await blob.arrayBuffer();
+        zip.file(pageFileName, imgBuffer, { compression: 'STORE' });
+        await yieldToMain();
       }
 
-      if (useAlpha) {
-        ctx.clearRect(0, 0, canvas.width, canvas.height);
-      } else {
-        ctx.fillStyle = '#ffffff';
-        ctx.fillRect(0, 0, canvas.width, canvas.height);
-      }
-
-      await page.render({
-        canvas,
-        canvasContext: ctx,
-        viewport,
-        background: useAlpha ? 'rgba(0,0,0,0)' : '#ffffff',
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      } as any).promise;
-      page.cleanup();
-
-      const blob = await new Promise<Blob>((resolve, reject) => {
-        canvas.toBlob(
-          (b) => {
-            if (b) resolve(b);
-            else reject(new Error('Canvas export failed'));
-          },
-          format,
-          0.93
-        );
+      onProgress?.(95, 'Packaging images into ZIP archive...');
+      const zipBlob = await zip.generateAsync({
+        type: 'blob',
+        compression: 'STORE',
       });
-
-      const pageFileName = `${baseName}-page-${i}.${ext}`;
-      const url = URL.createObjectURL(blob);
-      images.push({ pageNum: i, blob, url, name: pageFileName });
-
-      const imgBuffer = await blob.arrayBuffer();
-      zip.file(pageFileName, imgBuffer, { compression: 'STORE' });
-      await yieldToMain();
+      return { zipBlob, images };
+    } catch (err) {
+      for (const img of images) {
+        try {
+          URL.revokeObjectURL(img.url);
+        } catch {
+          // ignore
+        }
+      }
+      throw err;
+    } finally {
+      canvas.width = 1;
+      canvas.height = 1;
     }
-
-    onProgress?.(95, 'Packaging images into ZIP archive...');
-    const zipBlob = await zip.generateAsync({
-      type: 'blob',
-      compression: 'STORE',
-    });
-    return { zipBlob, images };
   } finally {
     notifyProcessingActivity(false);
     if (pdfDoc) {

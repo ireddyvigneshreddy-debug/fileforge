@@ -106,6 +106,39 @@ export const DualPaneWorkspace: React.FC<DualPaneWorkspaceProps> = ({
     }
   };
 
+  // Enforce configured auto-purge interval automatically
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const onIntervalChanged = (e: Event) => {
+      const detail = (e as CustomEvent<{ mins?: number }>).detail;
+      if (typeof detail?.mins === 'number') {
+        setPurgeTimerMinutes(detail.mins);
+      }
+    };
+    window.addEventListener('fileforge:purge-interval-changed', onIntervalChanged);
+    return () => window.removeEventListener('fileforge:purge-interval-changed', onIntervalChanged);
+  }, []);
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || purgeTimerMinutes <= 0) return;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const resetTimer = () => {
+      if (timer) clearTimeout(timer);
+      timer = setTimeout(() => {
+        sessionStorage.clear();
+        clearPendingFiles();
+        window.dispatchEvent(new CustomEvent('fileforge:wipe-memory'));
+      }, purgeTimerMinutes * 60 * 1000);
+    };
+    resetTimer();
+    const events: (keyof WindowEventMap)[] = ['pointerdown', 'keydown', 'drop', 'change'];
+    events.forEach((ev) => window.addEventListener(ev, resetTimer, { passive: true }));
+    return () => {
+      if (timer) clearTimeout(timer);
+      events.forEach((ev) => window.removeEventListener(ev, resetTimer));
+    };
+  }, [purgeTimerMinutes]);
+
   return (
     <div className="flex-1 flex flex-col md:flex-row min-h-[calc(100vh-140px)] w-full relative">
       {/* 1. COLLAPSIBLE SIDEBAR (DESKTOP / TABLET) */}

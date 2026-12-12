@@ -312,22 +312,38 @@ const StandardToolRunner: React.FC<ToolRunnerProps> = ({ tool }) => {
           setPdfPageCount(null);
         }
       } else if (tool.id === 'text-to-pdf') {
-        const text = await first.text();
-        setPlainTextInput(text);
+        try {
+          const text = await first.text();
+          setPlainTextInput(text);
+        } catch {
+          // ignore unreadable binary
+        }
       } else if (tool.id === 'markdown-to-pdf') {
-        const text = await first.text();
-        setMarkdownInput(text);
+        try {
+          const text = await first.text();
+          setMarkdownInput(text);
+        } catch {
+          // ignore
+        }
       } else if (tool.id === 'json-to-csv') {
-        const text = await first.text();
-        setJsonInput(text);
-        if (first.name.toLowerCase().endsWith('.csv') || first.type.includes('csv')) {
-          setJsonCsvDirection('csv-to-json');
-        } else {
-          setJsonCsvDirection('json-to-csv');
+        try {
+          const text = await first.text();
+          setJsonInput(text);
+          if (first.name.toLowerCase().endsWith('.csv') || first.type.includes('csv')) {
+            setJsonCsvDirection('csv-to-json');
+          } else {
+            setJsonCsvDirection('json-to-csv');
+          }
+        } catch {
+          // ignore
         }
       } else if (tool.id === 'text-diff') {
-        if (selected[0]) setDiffTextA(await selected[0].text());
-        if (selected[1]) setDiffTextB(await selected[1].text());
+        try {
+          if (selected[0]) setDiffTextA(await selected[0].text());
+          if (selected[1]) setDiffTextB(await selected[1].text());
+        } catch {
+          // ignore
+        }
       } else if (tool.id === 'excel-to-csv') {
         try {
           const sheets = await DocEngine.getExcelSheetNames(first);
@@ -370,17 +386,25 @@ const StandardToolRunner: React.FC<ToolRunnerProps> = ({ tool }) => {
   );
 
   useEffect(() => {
+    const onWipe = () => handleReset();
+    window.addEventListener('fileforge:wipe-memory', onWipe);
     return () => {
+      window.removeEventListener('fileforge:wipe-memory', onWipe);
       revokeAllObjectUrls();
       if (abortControllerRef.current) {
         abortControllerRef.current.abort();
       }
     };
-  }, [revokeAllObjectUrls]);
+  }, [handleReset, revokeAllObjectUrls]);
 
-  // Reset state when switching tools and consume any dropped pending files from homepage/global drop
+  // Reset state when switching tools and consume any dropped pending files (StrictMode-safe)
+  const consumedForToolRef = useRef<string | null>(null);
   useEffect(() => {
-    handleReset();
+    const isSameToolRemount = consumedForToolRef.current === tool.id;
+    consumedForToolRef.current = tool.id;
+    if (!isSameToolRemount) {
+      handleReset();
+    }
     if (tool.maxFiles > 0) {
       const pending = consumePendingFiles(tool.maxFiles);
       if (pending.length > 0) {
@@ -397,16 +421,26 @@ const StandardToolRunner: React.FC<ToolRunnerProps> = ({ tool }) => {
     }
   }, [tool.id, tool.maxFiles, handleReset, inspectSelectedFiles]);
 
-  // Auto-generate QR preview
+  // Auto-generate QR preview (debounced, race-safe, error-safe)
   useEffect(() => {
-    if (tool.id === 'qr-code-studio') {
+    if (tool.id !== 'qr-code-studio') return;
+    let active = true;
+    const timer = setTimeout(() => {
       CryptoEngine.generateQrCode(qrText || 'https://fileforge.pro', {
         darkColor: qrDark,
         lightColor: qrLight,
-      }).then((res) => {
-        setQrPreview({ png: res.pngDataUrl, svg: res.svgString });
-      });
-    }
+      })
+        .then((res) => {
+          if (active) setQrPreview({ png: res.pngDataUrl, svg: res.svgString });
+        })
+        .catch(() => {
+          if (active) setQrPreview(null);
+        });
+    }, 100);
+    return () => {
+      active = false;
+      clearTimeout(timer);
+    };
   }, [tool.id, qrText, qrDark, qrLight]);
 
   // Auto-generate Password
@@ -425,10 +459,18 @@ const StandardToolRunner: React.FC<ToolRunnerProps> = ({ tool }) => {
     }
   }, [tool.id, passLength, passUpper, passLower, passNumbers, passSymbols]);
 
+  const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+    };
+  }, []);
+
   const copyToClipboard = (text: string, key: string) => {
-    navigator.clipboard.writeText(text);
+    navigator.clipboard?.writeText(text).catch(() => {});
     setCopiedKey(key);
-    setTimeout(() => setCopiedKey(null), 2000);
+    if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+    copyTimerRef.current = setTimeout(() => setCopiedKey(null), 2000);
   };
 
   const handleProcess = async () => {
@@ -1346,7 +1388,7 @@ const StandardToolRunner: React.FC<ToolRunnerProps> = ({ tool }) => {
         outBlob = extracted[0].blob;
         outFileName = extracted[0].name.split('/').pop() || extracted[0].name;
       } else if (tool.id === 'qr-code-studio') {
-        setMessage('Rendering high-resolution vector QR code...');
+        setMessage('Rendering high-resolution PNG & SVG QR code...');
         setProgress(60);
         const qrRes = await CryptoEngine.generateQrCode(qrText || 'https://fileforge.pro', {
           darkColor: qrDark,
@@ -1356,6 +1398,13 @@ const StandardToolRunner: React.FC<ToolRunnerProps> = ({ tool }) => {
         const resFetch = await fetch(qrRes.pngDataUrl);
         outBlob = await resFetch.blob();
         outFileName = 'qrcode.png';
+        const svgBlob = new Blob([qrRes.svgString], { type: 'image/svg+xml;charset=utf-8' });
+        const svgUrl = registerObjectUrl(URL.createObjectURL(svgBlob));
+        const pngUrl = registerObjectUrl(URL.createObjectURL(outBlob));
+        additionalFiles = [
+          { name: 'qrcode.png', blob: outBlob, url: pngUrl },
+          { name: 'qrcode.svg', blob: svgBlob, url: svgUrl },
+        ];
         originalSize = 0;
       } else if (tool.id === 'file-hash') {
         if (!files[0]) throw new Error('Please select a file to compute hashes.');
@@ -2921,7 +2970,24 @@ const StandardToolRunner: React.FC<ToolRunnerProps> = ({ tool }) => {
                         alt="QR Code Preview"
                         className="w-48 h-48 rounded-lg shadow-lg border border-white/10"
                       />
-                      <span className="text-[11px] text-slate-400">Live Interactive Preview</span>
+                      <div className="flex items-center gap-2">
+                        <span className="text-[11px] text-slate-400">Live Interactive Preview</span>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const svgBlob = new Blob([qrPreview.svg], { type: 'image/svg+xml;charset=utf-8' });
+                            const url = URL.createObjectURL(svgBlob);
+                            const a = document.createElement('a');
+                            a.href = url;
+                            a.download = 'qrcode.svg';
+                            a.click();
+                            setTimeout(() => URL.revokeObjectURL(url), 1000);
+                          }}
+                          className="px-2.5 py-1 rounded-lg bg-white/10 hover:bg-white/20 text-[11px] font-semibold text-cyan-300 transition cursor-pointer"
+                        >
+                          Download SVG
+                        </button>
+                      </div>
                     </div>
                   )}
                 </div>

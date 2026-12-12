@@ -1,10 +1,32 @@
 'use client';
 
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import Link from 'next/link';
 import { ArrowRight, Star } from 'lucide-react';
 import { ToolDefinition, ToolCategory } from '@/lib/tools-registry';
 import { IconRenderer } from '@/components/common/IconRenderer';
+
+// Shared singleton media query listener across all 44+ cards on the homepage
+const DESKTOP_QUERY = '(min-width: 768px) and (hover: hover) and (pointer: fine)';
+const desktopListeners = new Set<(matches: boolean) => void>();
+let sharedMediaQuery: MediaQueryList | null = null;
+
+function subscribeDesktopMedia(cb: (matches: boolean) => void): () => void {
+  if (typeof window === 'undefined') return () => {};
+  if (!sharedMediaQuery) {
+    sharedMediaQuery = window.matchMedia(DESKTOP_QUERY);
+    const notify = () => {
+      const val = sharedMediaQuery?.matches ?? false;
+      desktopListeners.forEach((fn) => fn(val));
+    };
+    sharedMediaQuery.addEventListener('change', notify);
+  }
+  desktopListeners.add(cb);
+  cb(sharedMediaQuery.matches);
+  return () => {
+    desktopListeners.delete(cb);
+  };
+}
 
 interface InteractiveToolCardProps {
   tool: ToolDefinition;
@@ -22,35 +44,37 @@ export const InteractiveToolCard: React.FC<InteractiveToolCardProps> = ({
   const [tilt, setTilt] = useState({ rotateX: 0, rotateY: 0, glareX: 50, glareY: 50 });
   const [isHovered, setIsHovered] = useState(false);
   const [isDesktop, setIsDesktop] = useState(false);
+  const rafRef = useRef<number | null>(null);
 
   useEffect(() => {
-    // Only enable 3D interactive tilt on desktop devices with hover & fine pointer
-    const checkDesktop = () => {
-      const isFinePointer = window.matchMedia('(min-width: 768px) and (hover: hover) and (pointer: fine)').matches;
-      setIsDesktop(isFinePointer);
+    const unsub = subscribeDesktopMedia(setIsDesktop);
+    return () => {
+      unsub();
+      if (rafRef.current !== null) {
+        cancelAnimationFrame(rafRef.current);
+        rafRef.current = null;
+      }
     };
-
-    checkDesktop();
-    window.addEventListener('resize', checkDesktop);
-    return () => window.removeEventListener('resize', checkDesktop);
   }, []);
 
   const handleMouseMove = (e: React.MouseEvent<HTMLAnchorElement>) => {
     if (!isDesktop) return;
     const rect = e.currentTarget.getBoundingClientRect();
-    const x = e.clientX - rect.left;
-    const y = e.clientY - rect.top;
-
-    const centerX = rect.width / 2;
-    const centerY = rect.height / 2;
-
-    const rotateX = -((y - centerY) / centerY) * 8.5;
-    const rotateY = ((x - centerX) / centerX) * 8.5;
-
-    const glareX = (x / rect.width) * 100;
-    const glareY = (y / rect.height) * 100;
-
-    setTilt({ rotateX, rotateY, glareX, glareY });
+    const clientX = e.clientX;
+    const clientY = e.clientY;
+    if (rafRef.current !== null) return;
+    rafRef.current = requestAnimationFrame(() => {
+      rafRef.current = null;
+      const x = clientX - rect.left;
+      const y = clientY - rect.top;
+      const centerX = rect.width / 2;
+      const centerY = rect.height / 2;
+      const rotateX = -((y - centerY) / centerY) * 8.5;
+      const rotateY = ((x - centerX) / centerX) * 8.5;
+      const glareX = (x / rect.width) * 100;
+      const glareY = (y / rect.height) * 100;
+      setTilt({ rotateX, rotateY, glareX, glareY });
+    });
   };
 
   const handleMouseEnter = () => {

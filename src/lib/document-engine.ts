@@ -1,4 +1,7 @@
 import * as XLSX from 'xlsx';
+
+const yieldToMain = (): Promise<void> =>
+  new Promise((resolve) => setTimeout(resolve, 0));
 import JSZip from 'jszip';
 import { PDFDocument, PDFImage, PDFFont, rgb, StandardFonts } from 'pdf-lib';
 import { Encodings } from '@pdf-lib/standard-fonts';
@@ -659,6 +662,7 @@ export async function excelToPdf(file: File): Promise<Blob> {
       drawSheetHeader();
       for (let r = 0; r < data.length; r++) {
         drawTableRow(data[r] || [], r === 0, r);
+        if ((r + 1) % 150 === 0) await yieldToMain();
       }
     }
   }
@@ -1057,6 +1061,7 @@ export async function pptxToPdf(file: File): Promise<Blob> {
       font,
       color: rgb(0.55, 0.58, 0.65),
     });
+    if ((i + 1) % 3 === 0) await yieldToMain();
   }
 
   const pdfBytes = await pdf.save({ useObjectStreams: true });
@@ -1353,7 +1358,8 @@ export async function docxToPdf(file: File): Promise<Blob> {
     currentY -= isHeading ? 6 : 4;
   };
 
-  for (const child of body.children) {
+  for (let idx = 0; idx < body.children.length; idx++) {
+    const child = body.children[idx];
     if (child.localName === 'p') {
       await renderParagraph(child);
     } else if (child.localName === 'tbl') {
@@ -1398,6 +1404,7 @@ export async function docxToPdf(file: File): Promise<Blob> {
         currentY = res.currentY - 10;
       }
     }
+    if ((idx + 1) % 25 === 0) await yieldToMain();
   }
 
   const pdfBytes = await pdf.save({ useObjectStreams: true });

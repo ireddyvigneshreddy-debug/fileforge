@@ -30,6 +30,17 @@ const WORKER_SCRIPT = `
   }
 })();
 
+let reusableWorkerCanvas = null;
+function getWorkerCanvas(width, height) {
+  if (!reusableWorkerCanvas) {
+    reusableWorkerCanvas = new OffscreenCanvas(width, height);
+  } else {
+    if (reusableWorkerCanvas.width !== width) reusableWorkerCanvas.width = width;
+    if (reusableWorkerCanvas.height !== height) reusableWorkerCanvas.height = height;
+  }
+  return reusableWorkerCanvas;
+}
+
 self.onmessage = async (e) => {
   const { id, type, bitmap, width, height, quality, mimeType, grayscale } = e.data;
   if (type === 'encode-bitmap') {
@@ -37,7 +48,7 @@ self.onmessage = async (e) => {
       if (typeof OffscreenCanvas === 'undefined') {
         throw new Error('OffscreenCanvas is not supported in this worker environment.');
       }
-      const canvas = new OffscreenCanvas(width, height);
+      const canvas = getWorkerCanvas(width, height);
       const ctx = canvas.getContext('2d', { alpha: false, willReadFrequently: Boolean(grayscale) });
       if (!ctx) {
         throw new Error('Failed to acquire OffscreenCanvas 2D context');
@@ -97,7 +108,9 @@ export class CompressionWorkerBridge {
     }
   >();
   private fallbackCanvas: HTMLCanvasElement | null = null;
+  private reusableOffscreen: OffscreenCanvas | null = null;
   private workerReady = false;
+  private readyTimeoutId: ReturnType<typeof setTimeout> | null = null;
   private readyPromise: Promise<boolean>;
   private resolveReady: ((ok: boolean) => void) | null = null;
 
@@ -121,24 +134,45 @@ export class CompressionWorkerBridge {
       this.blobUrl = URL.createObjectURL(blob);
       const w = new Worker(this.blobUrl);
 
-      const readyTimeout = setTimeout(() => {
+      this.readyTimeoutId = setTimeout(() => {
+        this.readyTimeoutId = null;
         if (this.resolveReady) {
           this.workerReady = false;
           this.resolveReady(false);
           this.resolveReady = null;
+        }
+        // Cleanly terminate stalled worker so it never leaks or flips ready mid-run
+        w.onmessage = null;
+        w.onerror = null;
+        w.terminate();
+        if (this.worker === w) {
+          this.worker = null;
+        }
+        if (this.blobUrl) {
+          URL.revokeObjectURL(this.blobUrl);
+          this.blobUrl = null;
         }
       }, 600);
 
       w.onmessage = (e: MessageEvent) => {
         const data = e.data;
         if (data?.type === 'ready') {
-          clearTimeout(readyTimeout);
+          if (this.readyTimeoutId) {
+            clearTimeout(this.readyTimeoutId);
+            this.readyTimeoutId = null;
+          }
           this.workerReady = Boolean(data.ok);
           this.resolveReady?.(this.workerReady);
           this.resolveReady = null;
           if (!this.workerReady) {
+            w.onmessage = null;
+            w.onerror = null;
             w.terminate();
             this.worker = null;
+            if (this.blobUrl) {
+              URL.revokeObjectURL(this.blobUrl);
+              this.blobUrl = null;
+            }
           }
           return;
         }
@@ -157,7 +191,10 @@ export class CompressionWorkerBridge {
       };
 
       w.onerror = (e: ErrorEvent) => {
-        clearTimeout(readyTimeout);
+        if (this.readyTimeoutId) {
+          clearTimeout(this.readyTimeoutId);
+          this.readyTimeoutId = null;
+        }
         console.warn('Compression worker error, switching to main-thread fallback:', e?.message || e);
         this.workerReady = false;
         this.resolveReady?.(false);
@@ -273,7 +310,13 @@ export class CompressionWorkerBridge {
       };
 
       if (typeof OffscreenCanvas !== 'undefined') {
-        const offCanvas = new OffscreenCanvas(width, height);
+        if (!this.reusableOffscreen) {
+          this.reusableOffscreen = new OffscreenCanvas(width, height);
+        } else {
+          if (this.reusableOffscreen.width !== width) this.reusableOffscreen.width = width;
+          if (this.reusableOffscreen.height !== height) this.reusableOffscreen.height = height;
+        }
+        const offCanvas = this.reusableOffscreen;
         const ctx = offCanvas.getContext('2d', { alpha: false, willReadFrequently: grayscale });
         if (ctx) {
           ctx.fillStyle = '#ffffff';
@@ -328,7 +371,13 @@ export class CompressionWorkerBridge {
    * Terminate worker and clean up all allocated memory.
    */
   terminate() {
+    if (this.readyTimeoutId) {
+      clearTimeout(this.readyTimeoutId);
+      this.readyTimeoutId = null;
+    }
     if (this.worker) {
+      this.worker.onmessage = null;
+      this.worker.onerror = null;
       this.worker.terminate();
       this.worker = null;
     }
@@ -344,6 +393,15 @@ export class CompressionWorkerBridge {
       task.reject(new DOMException('Operation aborted', 'AbortError'));
     }
     this.pendingTasks.clear();
-    this.fallbackCanvas = null;
+    if (this.fallbackCanvas) {
+      this.fallbackCanvas.width = 1;
+      this.fallbackCanvas.height = 1;
+      this.fallbackCanvas = null;
+    }
+    if (this.reusableOffscreen) {
+      this.reusableOffscreen.width = 1;
+      this.reusableOffscreen.height = 1;
+      this.reusableOffscreen = null;
+    }
   }
 }
