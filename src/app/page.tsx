@@ -8,6 +8,7 @@ import { QuickFindModal } from '@/components/common/QuickFindModal';
 import { InteractiveToolCard } from '@/components/common/InteractiveToolCard';
 import { Hero3DStage } from '@/components/common/Hero3DStage';
 import { HeroLiveDropzoneCard } from '@/components/common/HeroLiveDropzoneCard';
+import { ScrollReveal3D } from '@/components/common/ScrollReveal3D';
 import { FeedbackReportBlock } from '@/components/common/FeedbackReportBlock';
 import { GlobalDropDetector } from '@/components/common/GlobalDropDetector';
 import { IconRenderer } from '@/components/common/IconRenderer';
@@ -169,10 +170,7 @@ export default function HomePage() {
       {/* Interactive Drag & Drop Anywhere Detector */}
       <GlobalDropDetector />
 
-      {/* Dynamic Animated Ambient Aura Lighting (Desktop only to prevent mobile GPU lag) */}
-      <div className="absolute top-0 left-1/2 -translate-x-1/2 w-[1000px] h-[550px] ambient-glow-1 pointer-events-none" />
-      <div className="hidden md:block absolute top-32 left-1/4 w-[600px] h-[400px] bg-gradient-to-tr from-cyan-600/10 via-indigo-600/10 to-transparent blur-3xl pointer-events-none animate-aurora" />
-      <div className="hidden md:block absolute top-64 right-1/4 w-[500px] h-[350px] bg-gradient-to-bl from-purple-600/10 via-blue-600/10 to-transparent blur-3xl pointer-events-none animate-pulse-subtle" />
+      {/* Clean pitch-black canvas lets the Astra 3D stardust spiral shine unobstructed */}
 
       <Navbar onSearchClick={() => setIsQuickFindOpen(true)} />
 
@@ -382,11 +380,12 @@ export default function HomePage() {
         ) : (
           <>
             {/* 3D INTERACTIVE ISOMETRIC SHOWCASE STAGE (Desktop Only) */}
-            <div className="hidden md:block">
+            <ScrollReveal3D className="hidden md:block">
               <Hero3DStage />
-            </div>
+            </ScrollReveal3D>
 
             {/* FEATURED SPOTLIGHT BANNER: FRAUD & TAMPER DETECTOR */}
+            <ScrollReveal3D>
             <section className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 perspective-1200">
               <div className="relative overflow-hidden rounded-3xl hud-glass-3d holo-border spatial-card-lift border border-cyan-500/30 p-6 sm:p-8 lg:p-10 group">
                 {/* Subtle cyan/rose/emerald ambient glows */}
@@ -464,6 +463,7 @@ export default function HomePage() {
                 </div>
               </div>
             </section>
+            </ScrollReveal3D>
 
             {/* PINNED / FAVORITES SECTION (Shown if user has pinned tools) */}
             {favoriteTools.length > 0 && (
@@ -511,6 +511,7 @@ export default function HomePage() {
             )}
 
             {/* POPULAR TOOLS SECTION */}
+            <ScrollReveal3D>
             <section className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 space-y-4">
               <div className="flex items-center justify-between border-b border-white/5 pb-3">
                 <div className="flex items-center gap-2.5">
@@ -546,6 +547,7 @@ export default function HomePage() {
                 ))}
               </div>
             </section>
+            </ScrollReveal3D>
 
             {/* ALL TOOLS CATALOG WITH STICKY INTERACTIVE TABS */}
             <section id="catalog" className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 space-y-6 pt-2">
@@ -608,6 +610,7 @@ export default function HomePage() {
         )}
 
         {/* INTERACTIVE STATS / PRIVACY BANNER */}
+        <ScrollReveal3D>
         <section className="max-w-4xl mx-auto px-4 pt-4 perspective-1000">
           <div className="hud-glass-3d holo-border spatial-card-lift rounded-2xl p-4 sm:p-5 flex flex-wrap items-center justify-around gap-4 text-center text-xs text-slate-400">
             <div className="flex items-center gap-2 group cursor-default">
@@ -630,11 +633,14 @@ export default function HomePage() {
             </div>
           </div>
         </section>
+        </ScrollReveal3D>
 
         {/* FEEDBACK & ERROR REPORTING BLOCK */}
+        <ScrollReveal3D delayMs={60}>
         <section className="max-w-4xl mx-auto px-4 pt-6">
           <FeedbackReportBlock />
         </section>
+        </ScrollReveal3D>
       </main>
 
       <Footer />
