@@ -353,12 +353,12 @@ body {
 
 /* Subtle Realistic Cosmic Vignette */
 .bg-radial-vignette {
-  background: radial-gradient(circle at 50% 42%, transparent 22%, rgba(3, 5, 10, 0.65) 70%, rgba(3, 5, 10, 0.96) 100%);
+  background: radial-gradient(circle at 50% 45%, transparent 32%, rgba(2, 4, 8, 0.55) 74%, rgba(2, 4, 8, 0.94) 100%);
 }
 
 /* 3D Spatial HUD Wrapper Utilities — dark smoked-glass realism */
 .galaxy-wrapper-3d {
-  opacity: 0.72;
+  opacity: 0.9;
 }
 
 html:not(.dark) .galaxy-wrapper-3d {
