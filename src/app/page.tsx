@@ -199,8 +199,8 @@ export default function HomePage() {
           </div>
 
           {/* Interactive Live Search Bar with Instant Auto-Complete Dropdown */}
-          <div className="max-w-xl mx-auto relative group">
-            <div className="flex items-center bg-slate-900/80 hover:bg-slate-900 focus-within:bg-slate-900 rounded-2xl border border-white/10 hover:border-blue-500/40 focus-within:border-cyan-400 px-4 py-3.5 shadow-2xl backdrop-blur-xl transition-all duration-300">
+          <div className="max-w-xl mx-auto relative group perspective-1000">
+            <div className="flex items-center hud-glass-3d holo-border hover:border-cyan-400/50 focus-within:border-cyan-400 rounded-2xl px-4 py-3.5 transition-all duration-300 spatial-card-lift">
               <Search className="w-4 h-4 text-cyan-400 mr-3 shrink-0" />
               <input
                 ref={searchInputRef}
@@ -387,8 +387,8 @@ export default function HomePage() {
             </div>
 
             {/* FEATURED SPOTLIGHT BANNER: FRAUD & TAMPER DETECTOR */}
-            <section className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
-              <div className="relative overflow-hidden rounded-3xl glass-panel bg-slate-900/75 border border-cyan-500/25 p-6 sm:p-8 lg:p-10 shadow-2xl transition-all duration-300 hover:border-cyan-500/40 group">
+            <section className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 perspective-1200">
+              <div className="relative overflow-hidden rounded-3xl hud-glass-3d holo-border spatial-card-lift border border-cyan-500/30 p-6 sm:p-8 lg:p-10 group">
                 {/* Subtle cyan/rose/emerald ambient glows */}
                 <div className="absolute -top-20 -right-20 w-80 h-80 bg-cyan-500/10 rounded-full blur-3xl pointer-events-none group-hover:bg-cyan-500/15 transition-all duration-700" />
                 <div className="absolute -bottom-20 -left-20 w-80 h-80 bg-rose-500/10 rounded-full blur-3xl pointer-events-none group-hover:bg-rose-500/15 transition-all duration-700" />
@@ -549,7 +549,7 @@ export default function HomePage() {
 
             {/* ALL TOOLS CATALOG WITH STICKY INTERACTIVE TABS */}
             <section id="catalog" className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 space-y-6 pt-2">
-              <div className="sticky top-16 z-30 bg-[#080c14]/90 backdrop-blur-xl py-3 px-4 sm:px-6 rounded-2xl border border-white/10 shadow-xl flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+              <div className="sticky top-16 z-30 hud-glass-3d holo-border py-3 px-4 sm:px-6 rounded-2xl flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
                 <div className="flex items-center gap-2">
                   <h2 className="text-base sm:text-lg font-bold text-white tracking-tight flex items-center gap-2">
                     <span>Tool Catalog</span>
@@ -608,8 +608,8 @@ export default function HomePage() {
         )}
 
         {/* INTERACTIVE STATS / PRIVACY BANNER */}
-        <section className="max-w-4xl mx-auto px-4 pt-4">
-          <div className="glass-panel rounded-2xl p-4 sm:p-5 border border-white/10 flex flex-wrap items-center justify-around gap-4 text-center text-xs text-slate-400">
+        <section className="max-w-4xl mx-auto px-4 pt-4 perspective-1000">
+          <div className="hud-glass-3d holo-border spatial-card-lift rounded-2xl p-4 sm:p-5 flex flex-wrap items-center justify-around gap-4 text-center text-xs text-slate-400">
             <div className="flex items-center gap-2 group cursor-default">
               <div className="w-7 h-7 rounded-lg bg-blue-500/10 flex items-center justify-center group-hover:scale-110 transition-transform">
                 <Zap className="w-4 h-4 text-blue-400" />

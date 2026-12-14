@@ -79,7 +79,7 @@ export const Navbar: React.FC<NavbarProps> = ({ onSearchClick }) => {
 
   return (
     <>
-      <header className="sticky top-0 z-50 glass-panel border-b border-white/10">
+      <header className="sticky top-0 z-50 hud-glass-3d border-b border-cyan-500/20 shadow-[0_12px_40px_-14px_rgba(6,182,212,0.28)]">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between">
           {/* Brand Logo */}
           <Link href="/" className="flex items-center gap-3 group">

@@ -141,9 +141,9 @@ export const DualPaneWorkspace: React.FC<DualPaneWorkspaceProps> = ({
 
   return (
     <div className="flex-1 flex flex-col md:flex-row min-h-[calc(100vh-140px)] w-full relative">
-      {/* 1. COLLAPSIBLE SIDEBAR (DESKTOP / TABLET) */}
+      {/* 1. COLLAPSIBLE 3D HUD SIDEBAR (DESKTOP / TABLET) */}
       <aside
-        className={`hidden md:flex flex-col border-r border-white/10 bg-slate-950/70 backdrop-blur-xl transition-all duration-300 z-20 shrink-0 ${
+        className={`hidden md:flex flex-col border-r border-cyan-500/20 hud-glass-3d transition-all duration-300 z-20 shrink-0 ${
           isSidebarCollapsed ? 'w-18' : 'w-72 lg:w-80'
         }`}
       >
@@ -275,10 +275,10 @@ export const DualPaneWorkspace: React.FC<DualPaneWorkspaceProps> = ({
         )}
       </aside>
 
-      {/* 2. CENTRAL SPACIOUS WORKSPACE STAGE */}
-      <main className="flex-1 flex flex-col p-4 sm:p-6 lg:p-8 max-w-6xl mx-auto w-full space-y-6 pb-20 md:pb-8">
+      {/* 2. CENTRAL SPACIOUS 3D HUD WORKSPACE STAGE */}
+      <main className="flex-1 flex flex-col p-4 sm:p-6 lg:p-8 max-w-6xl mx-auto w-full space-y-6 pb-20 md:pb-8 relative z-10">
         {/* Workspace Telemetry & Privacy Banner */}
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-3 rounded-2xl bg-slate-900/80 border border-white/10 text-xs text-slate-300 shadow-md">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-3 rounded-2xl hud-glass-3d holo-border text-xs text-slate-300">
           <div className="flex items-center gap-2">
             <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
             <span className="font-semibold text-white">100% Client-Side WebAssembly (WASM) Engine</span>
@@ -297,7 +297,7 @@ export const DualPaneWorkspace: React.FC<DualPaneWorkspaceProps> = ({
         </div>
 
         {/* WORKSPACE TAB SWITCHER */}
-        <div className="flex items-center gap-1.5 overflow-x-auto p-1.5 rounded-2xl bg-slate-950/80 border border-white/10 text-xs scrollbar-none">
+        <div className="flex items-center gap-1.5 overflow-x-auto p-1.5 rounded-2xl hud-glass-3d border border-cyan-500/20 text-xs scrollbar-none">
           <button
             type="button"
             onClick={() => setActiveTab('tools')}
