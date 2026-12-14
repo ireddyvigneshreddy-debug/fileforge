@@ -24,44 +24,42 @@ const STAR_VERTEX_SHADER = /* glsl */ `
   void main() {
     vec3 pos = position;
 
-    // 1. Subtle scroll-driven spiral expansion (calm, no wavy jitter)
-    pos.xy *= (1.0 + uScrollProgress * 0.16);
+    // Subtle scroll-driven spiral expansion
+    pos.xy *= (1.0 + uScrollProgress * 0.15);
 
-    // 2. Transform to world space for gentle 3D cursor interaction
     vec4 worldPos = modelMatrix * vec4(pos, 1.0);
 
+    // Gentle gravitational stardust wake as cursor glides across stars
     vec2 toStar = worldPos.xy - uMouse3D.xy;
     float mouseDist = length(toStar);
-    float influenceRadius = 7.5 + uMouseSpeed * 1.5;
+    float influenceRadius = 8.5 + uMouseSpeed * 1.8;
     float influence = smoothstep(influenceRadius, 0.0, mouseDist) * uMouseActive;
 
-    // Gentle, restrained gravitational parting + soft wake
     vec2 dir = mouseDist > 0.001 ? normalize(toStar) : vec2(0.0);
     vec2 tangent = vec2(-dir.y, dir.x);
-    float pushStrength = (0.55 + uMouseSpeed * 0.75) * influence * influence;
-    worldPos.xy += dir * pushStrength + tangent * (pushStrength * 0.25);
-    worldPos.z += influence * (0.85 + uMouseSpeed * 0.55);
+    float pushStrength = (0.65 + uMouseSpeed * 0.8) * influence * influence;
+    worldPos.xy += dir * pushStrength + tangent * (pushStrength * 0.22);
+    worldPos.z += influence * (1.0 + uMouseSpeed * 0.5);
 
-    // Very subtle scroll momentum depth shift
-    worldPos.z += uScrollVel * 0.45;
+    worldPos.z += uScrollVel * 0.4;
 
     vColor = color;
     vMouseGlow = influence;
 
-    // Calm, barely-perceptible astronomical scintillation
-    float twinkle = 0.89 + 0.11 * sin(uTime * aSpeed + aPhase);
-    vAlpha = clamp(aOpacity * twinkle + influence * 0.26, 0.0, 1.0);
+    // Calm astronomical twinkling
+    float twinkle = 0.86 + 0.14 * sin(uTime * aSpeed + aPhase);
+    vAlpha = clamp(aOpacity * twinkle + influence * 0.25, 0.0, 1.0);
 
     vec4 mvPosition = viewMatrix * worldPos;
-    float dist = max(10.0, -mvPosition.z);
-    float sizeBoost = 1.0 + influence * 0.28 + abs(uScrollVel) * 0.04;
-    gl_PointSize = aSize * sizeBoost * uPixelRatio * (52.0 / dist);
-    gl_PointSize = clamp(gl_PointSize, 0.9, 16.0);
+    float dist = max(12.0, -mvPosition.z);
+    float sizeBoost = 1.0 + influence * 0.3 + abs(uScrollVel) * 0.04;
+    gl_PointSize = aSize * sizeBoost * uPixelRatio * (62.0 / dist);
+    gl_PointSize = clamp(gl_PointSize, 2.0 * uPixelRatio, 16.0 * uPixelRatio);
     gl_Position = projectionMatrix * mvPosition;
   }
 `;
 
-// Razor-sharp airy-disk pinpoint stars
+// Crisp, clearly visible pinpoint stars (airy-disk core + clean halo)
 const STAR_FRAGMENT_SHADER = /* glsl */ `
   varying vec3 vColor;
   varying float vAlpha;
@@ -72,11 +70,11 @@ const STAR_FRAGMENT_SHADER = /* glsl */ `
     float d = length(uv);
     if (d > 0.5) discard;
 
-    float core = exp(-d * d * 46.0);
-    float halo = exp(-d * 7.8) * (0.34 + vMouseGlow * 0.25);
+    float core = exp(-d * d * 22.0);
+    float halo = exp(-d * 5.6) * (0.45 + vMouseGlow * 0.25);
     float intensity = clamp(core + halo, 0.0, 1.0);
 
-    vec3 finalColor = mix(vColor, vec3(1.0), clamp(core * 0.65 + vMouseGlow * 0.3, 0.0, 1.0));
+    vec3 finalColor = mix(vColor, vec3(1.0), clamp(core * 0.7 + vMouseGlow * 0.25, 0.0, 1.0));
     gl_FragColor = vec4(finalColor, intensity * vAlpha);
   }
 `;
@@ -99,32 +97,32 @@ const SPIKE_VERTEX_SHADER = /* glsl */ `
 
   void main() {
     vec3 pos = position;
-    pos.xy *= (1.0 + uScrollProgress * 0.16);
+    pos.xy *= (1.0 + uScrollProgress * 0.15);
 
     vec4 worldPos = modelMatrix * vec4(pos, 1.0);
     vec2 toStar = worldPos.xy - uMouse3D.xy;
     float mouseDist = length(toStar);
-    float influence = smoothstep(8.5, 0.0, mouseDist) * uMouseActive;
+    float influence = smoothstep(9.5, 0.0, mouseDist) * uMouseActive;
 
     vec2 dir = mouseDist > 0.001 ? normalize(toStar) : vec2(0.0);
-    worldPos.xy += dir * (0.45 + uMouseSpeed * 0.5) * influence * influence;
-    worldPos.z += influence * 0.75;
+    worldPos.xy += dir * (0.5 + uMouseSpeed * 0.5) * influence * influence;
+    worldPos.z += influence * 0.8;
 
     vColor = color;
     vMouseGlow = influence;
 
-    float breathe = 0.9 + 0.1 * sin(uTime * 0.65 + aPhase);
+    float breathe = 0.88 + 0.12 * sin(uTime * 0.7 + aPhase);
     vAlpha = clamp(aOpacity * breathe + influence * 0.22, 0.0, 1.0);
 
     vec4 mvPosition = viewMatrix * worldPos;
-    float dist = max(12.0, -mvPosition.z);
-    gl_PointSize = aSize * (1.0 + influence * 0.25) * uPixelRatio * (54.0 / dist);
-    gl_PointSize = clamp(gl_PointSize, 8.0, 56.0);
+    float dist = max(14.0, -mvPosition.z);
+    gl_PointSize = aSize * (1.0 + influence * 0.25) * uPixelRatio * (60.0 / dist);
+    gl_PointSize = clamp(gl_PointSize, 12.0 * uPixelRatio, 46.0 * uPixelRatio);
     gl_Position = projectionMatrix * mvPosition;
   }
 `;
 
-// Realistic 4-point Hubble/Webb diffraction spikes (signature Astra hero stars)
+// Realistic 4-point Hubble/Webb diffraction-spike hero stars
 const SPIKE_FRAGMENT_SHADER = /* glsl */ `
   varying vec3 vColor;
   varying float vAlpha;
@@ -135,25 +133,25 @@ const SPIKE_FRAGMENT_SHADER = /* glsl */ `
     float r = length(p);
     if (r > 1.0) discard;
 
-    float core = exp(-r * r * 38.0);
-    float softGlow = exp(-r * 5.4) * (0.24 + vMouseGlow * 0.18);
+    float core = exp(-r * r * 30.0);
+    float softGlow = exp(-r * 4.8) * (0.3 + vMouseGlow * 0.18);
 
-    float hSpike = exp(-abs(p.y) * 30.0) * exp(-abs(p.x) * 3.2) * 0.9;
-    float vSpike = exp(-abs(p.x) * 30.0) * exp(-abs(p.y) * 3.2) * 0.9;
+    float hSpike = exp(-abs(p.y) * 26.0) * exp(-abs(p.x) * 2.8) * 0.95;
+    float vSpike = exp(-abs(p.x) * 26.0) * exp(-abs(p.y) * 2.8) * 0.95;
 
     float d1 = abs(p.x + p.y) * 0.7071;
     float d2 = abs(p.x - p.y) * 0.7071;
-    float diag = (exp(-d1 * 36.0) + exp(-d2 * 36.0)) * exp(-r * 6.8) * (0.14 + vMouseGlow * 0.12);
+    float diag = (exp(-d1 * 34.0) + exp(-d2 * 34.0)) * exp(-r * 6.0) * 0.16;
 
-    float radialMask = smoothstep(1.0, 0.2, r);
+    float radialMask = smoothstep(1.0, 0.18, r);
     float intensity = clamp((core + softGlow + hSpike + vSpike + diag) * radialMask, 0.0, 1.0);
 
-    vec3 finalColor = mix(vColor, vec3(1.0), clamp(core + (hSpike + vSpike) * 0.45 + vMouseGlow * 0.2, 0.0, 1.0));
+    vec3 finalColor = mix(vColor, vec3(1.0), clamp(core + (hSpike + vSpike) * 0.5, 0.0, 1.0));
     gl_FragColor = vec4(finalColor, intensity * vAlpha);
   }
 `;
 
-// Deep background starfield with gentle scroll-depth travel
+// Full-screen evenly-spread deep space starfield with gentle scroll glide
 const BG_STAR_VERTEX_SHADER = /* glsl */ `
   attribute float aSize;
   attribute float aPhase;
@@ -162,6 +160,8 @@ const BG_STAR_VERTEX_SHADER = /* glsl */ `
 
   uniform float uTime;
   uniform float uPixelRatio;
+  uniform vec3 uMouse3D;
+  uniform float uMouseActive;
   uniform float uScrollProgress;
   uniform float uScrollVel;
 
@@ -171,19 +171,27 @@ const BG_STAR_VERTEX_SHADER = /* glsl */ `
   void main() {
     vec3 pos = position;
 
-    // Gentle Z-travel as you scroll down the page
-    float travelZ = uScrollProgress * 18.0;
-    pos.z = mod(pos.z + travelZ + 140.0, 140.0) - 122.0;
+    // Gentle Z-glide on scroll with seamless wrap across visible range (-52..+14)
+    float travelZ = uScrollProgress * 20.0;
+    pos.z = mod(pos.z + travelZ + 52.0, 66.0) - 52.0;
+
+    // Subtle mouse parallax response on background stars too
+    vec4 worldPos = modelMatrix * vec4(pos, 1.0);
+    vec2 toStar = worldPos.xy - uMouse3D.xy;
+    float mouseDist = length(toStar);
+    float influence = smoothstep(10.0, 0.0, mouseDist) * uMouseActive;
+    vec2 dir = mouseDist > 0.001 ? normalize(toStar) : vec2(0.0);
+    worldPos.xy += dir * (0.4 * influence * influence);
 
     vColor = color;
-    float twinkle = 0.88 + 0.12 * sin(uTime * aSpeed + aPhase);
-    float zFade = smoothstep(-122.0, -98.0, pos.z) * smoothstep(16.0, -4.0, pos.z);
-    vAlpha = aOpacity * twinkle * zFade;
+    float twinkle = 0.86 + 0.14 * sin(uTime * aSpeed + aPhase);
+    float zFade = smoothstep(-52.0, -40.0, pos.z) * smoothstep(14.0, 2.0, pos.z);
+    vAlpha = clamp(aOpacity * twinkle * zFade + influence * 0.18, 0.0, 1.0);
 
-    vec4 mvPosition = modelViewMatrix * vec4(pos, 1.0);
-    float dist = max(10.0, -mvPosition.z);
-    gl_PointSize = aSize * (1.0 + abs(uScrollVel) * 0.06) * uPixelRatio * (52.0 / dist);
-    gl_PointSize = clamp(gl_PointSize, 0.85, 13.0);
+    vec4 mvPosition = viewMatrix * worldPos;
+    float dist = max(12.0, -mvPosition.z);
+    gl_PointSize = aSize * (1.0 + abs(uScrollVel) * 0.05) * uPixelRatio * (62.0 / dist);
+    gl_PointSize = clamp(gl_PointSize, 1.8 * uPixelRatio, 11.0 * uPixelRatio);
     gl_Position = projectionMatrix * mvPosition;
   }
 `;
@@ -197,11 +205,11 @@ const BG_STAR_FRAGMENT_SHADER = /* glsl */ `
     float d = length(uv);
     if (d > 0.5) discard;
 
-    float core = exp(-d * d * 46.0);
-    float halo = exp(-d * 8.0) * 0.32;
+    float core = exp(-d * d * 24.0);
+    float halo = exp(-d * 5.8) * 0.42;
     float intensity = clamp(core + halo, 0.0, 1.0);
 
-    vec3 finalColor = mix(vColor, vec3(1.0), core * 0.6);
+    vec3 finalColor = mix(vColor, vec3(1.0), core * 0.65);
     gl_FragColor = vec4(finalColor, intensity * vAlpha);
   }
 `;
@@ -215,9 +223,9 @@ function createCoreGlowTexture(): THREE.CanvasTexture {
   if (ctx) {
     const c = size / 2;
     const grad = ctx.createRadialGradient(c, c, 0, c, c, c);
-    grad.addColorStop(0, 'rgba(255, 255, 255, 0.72)');
-    grad.addColorStop(0.14, 'rgba(232, 242, 255, 0.32)');
-    grad.addColorStop(0.34, 'rgba(148, 197, 232, 0.09)');
+    grad.addColorStop(0, 'rgba(255, 255, 255, 0.68)');
+    grad.addColorStop(0.14, 'rgba(232, 242, 255, 0.28)');
+    grad.addColorStop(0.34, 'rgba(148, 197, 232, 0.08)');
     grad.addColorStop(0.65, 'rgba(30, 58, 95, 0.02)');
     grad.addColorStop(1, 'rgba(0, 0, 0, 0)');
     ctx.fillStyle = grad;
@@ -271,12 +279,12 @@ export const RealisticGalaxyBackground: React.FC = () => {
     const scene = new THREE.Scene();
 
     const camera = new THREE.PerspectiveCamera(
-      46,
+      48,
       window.innerWidth / window.innerHeight,
       0.5,
-      280
+      260
     );
-    camera.position.set(0, 0, 56);
+    camera.position.set(0, 0, 50);
 
     const rootGroup = new THREE.Group();
     scene.add(rootGroup);
@@ -290,15 +298,88 @@ export const RealisticGalaxyBackground: React.FC = () => {
       new THREE.Color('#fef9c3'),
     ];
 
+    const mouse3DVec = new THREE.Vector3(0, 0, -8);
+
     // -------------------------------------------------------------------------
-    // 1. WELL-SPACED 3D SPIRAL STARDUST RIBBONS (Generous dark space between stars)
+    // 1. FULL-VIEWPORT EVENLY SPREAD STARFIELD (Stratified grid + natural jitter)
+    //    Ensures crisp, clearly visible stars spread across the entire screen
+    // -------------------------------------------------------------------------
+    const cols = isMobile ? 22 : 38;
+    const rows = isMobile ? 16 : 26;
+    const bgCount = cols * rows;
+    const bgPos = new Float32Array(bgCount * 3);
+    const bgCol = new Float32Array(bgCount * 3);
+    const bgSize = new Float32Array(bgCount);
+    const bgPhase = new Float32Array(bgCount);
+    const bgSpeed = new Float32Array(bgCount);
+    const bgOpacity = new Float32Array(bgCount);
+
+    const fieldW = 136;
+    const fieldH = 88;
+    let idx = 0;
+    for (let r = 0; r < rows; r++) {
+      for (let c = 0; c < cols; c++) {
+        const i3 = idx * 3;
+        // Stratified cell + organic jitter so stars cover the whole screen evenly without clumping
+        const cellX = ((c + 0.15 + Math.random() * 0.7) / cols - 0.5) * fieldW;
+        const cellY = ((r + 0.15 + Math.random() * 0.7) / rows - 0.5) * fieldH;
+        const cellZ = -50 + Math.random() * 62;
+
+        bgPos[i3] = cellX;
+        bgPos[i3 + 1] = cellY;
+        bgPos[i3 + 2] = cellZ;
+
+        const colColor = starPalette[idx % starPalette.length];
+        bgCol[i3] = colColor.r;
+        bgCol[i3 + 1] = colColor.g;
+        bgCol[i3 + 2] = colColor.b;
+
+        const isBright = Math.random() < 0.16;
+        bgSize[idx] = isBright ? 3.2 + Math.random() * 2.2 : 1.7 + Math.random() * 1.5;
+        bgPhase[idx] = Math.random() * Math.PI * 2;
+        bgSpeed[idx] = 0.25 + Math.random() * 0.55;
+        bgOpacity[idx] = isBright ? 0.72 + Math.random() * 0.24 : 0.36 + Math.random() * 0.34;
+        idx++;
+      }
+    }
+
+    const bgGeo = new THREE.BufferGeometry();
+    bgGeo.setAttribute('position', new THREE.BufferAttribute(bgPos, 3));
+    bgGeo.setAttribute('color', new THREE.BufferAttribute(bgCol, 3));
+    bgGeo.setAttribute('aSize', new THREE.BufferAttribute(bgSize, 1));
+    bgGeo.setAttribute('aPhase', new THREE.BufferAttribute(bgPhase, 1));
+    bgGeo.setAttribute('aSpeed', new THREE.BufferAttribute(bgSpeed, 1));
+    bgGeo.setAttribute('aOpacity', new THREE.BufferAttribute(bgOpacity, 1));
+
+    const bgMat = new THREE.ShaderMaterial({
+      vertexShader: BG_STAR_VERTEX_SHADER,
+      fragmentShader: BG_STAR_FRAGMENT_SHADER,
+      uniforms: {
+        uTime: { value: 0 },
+        uPixelRatio: { value: dpr },
+        uMouse3D: { value: mouse3DVec },
+        uMouseActive: { value: 0 },
+        uScrollProgress: { value: 0 },
+        uScrollVel: { value: 0 },
+      },
+      vertexColors: true,
+      transparent: true,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+    });
+
+    const bgStars = new THREE.Points(bgGeo, bgMat);
+    rootGroup.add(bgStars);
+
+    // -------------------------------------------------------------------------
+    // 2. OPEN, WELL-SPACED 3D SPIRAL STARDUST ARMS (Visible Astra signature)
     // -------------------------------------------------------------------------
     const spiralGroup = new THREE.Group();
-    spiralGroup.position.set(0, 1.0, -12);
+    spiralGroup.position.set(0, 1.0, -8);
     spiralGroup.rotation.set(0.24, -0.08, 0.12);
     rootGroup.add(spiralGroup);
 
-    const spiralCount = isMobile ? 850 : 1850;
+    const spiralCount = isMobile ? 550 : 1200;
     const spPos = new Float32Array(spiralCount * 3);
     const spCol = new Float32Array(spiralCount * 3);
     const spSize = new Float32Array(spiralCount);
@@ -307,68 +388,43 @@ export const RealisticGalaxyBackground: React.FC = () => {
     const spOpacity = new Float32Array(spiralCount);
 
     const arms = 3;
-    const maxRadius = isMobile ? 32 : 42;
+    const maxRadius = isMobile ? 24 : 33;
 
     for (let i = 0; i < spiralCount; i++) {
       const i3 = i * 3;
-      const isCoreCluster = i < spiralCount * 0.08;
+      const armIdx = i % arms;
+      // Evenly distributed from inner ring (radius 3.5) out across the viewport
+      const t = (i / spiralCount + Math.random() * 0.04) % 1;
+      const radius = 3.5 + Math.pow(t, 0.88) * maxRadius;
+      const spiralAngle = (armIdx * Math.PI * 2) / arms + t * 4.5;
 
-      if (isCoreCluster) {
-        const r = Math.pow(Math.random(), 1.65) * 5.5;
-        const theta = Math.random() * Math.PI * 2;
-        const phi = Math.acos(2 * Math.random() - 1);
-        spPos[i3] = r * Math.sin(phi) * Math.cos(theta);
-        spPos[i3 + 1] = r * Math.sin(phi) * Math.sin(theta);
-        spPos[i3 + 2] = r * Math.cos(phi) * 0.85;
+      const angleScatter = (Math.random() - 0.5) * (0.22 + t * 0.52);
+      const radialScatter = (Math.random() - 0.5) * (1.8 + t * 5.0);
+      const angle = spiralAngle + angleScatter;
+      const rFinal = Math.max(2.5, radius + radialScatter);
+      const zDepth = (Math.random() - 0.5) * (2.5 + t * 8.0);
 
-        const c = starPalette[i % 2];
-        spCol[i3] = c.r;
-        spCol[i3 + 1] = c.g;
-        spCol[i3 + 2] = c.b;
+      spPos[i3] = Math.cos(angle) * rFinal;
+      spPos[i3 + 1] = Math.sin(angle) * rFinal;
+      spPos[i3 + 2] = zDepth;
 
-        spSize[i] = 1.2 + Math.random() * 1.9;
-        spOpacity[i] = 0.36 + Math.random() * 0.38;
-      } else {
-        const armIdx = i % arms;
-        // More even radial spread so stars aren't packed tightly near the center
-        const t = Math.pow(Math.random(), 0.92);
-        const radius = 3.2 + t * maxRadius;
-        const spiralAngle = (armIdx * Math.PI * 2) / arms + t * 4.8;
+      const colorIdx =
+        Math.random() < 0.06
+          ? 5
+          : t < 0.35
+          ? i % 2
+          : 2 + (i % 3);
+      const c = starPalette[colorIdx];
+      spCol[i3] = c.r;
+      spCol[i3 + 1] = c.g;
+      spCol[i3 + 2] = c.b;
 
-        // Generous spacing across arm width and 3D depth
-        const ribbonSpread = 0.16 + t * 0.46;
-        const radialScatter = (Math.random() - 0.5) * (1.4 + t * 5.2);
-        const angleScatter = (Math.random() - 0.5) * ribbonSpread;
-        const angle = spiralAngle + angleScatter;
-        const rFinal = Math.max(2.0, radius + radialScatter);
-        const zDepth = (Math.random() - 0.5) * (2.5 + t * 9.0);
-
-        spPos[i3] = Math.cos(angle) * rFinal;
-        spPos[i3 + 1] = Math.sin(angle) * rFinal;
-        spPos[i3 + 2] = zDepth;
-
-        const colorIdx =
-          Math.random() < 0.05
-            ? 5
-            : t < 0.35
-            ? i % 2
-            : 2 + (i % 3);
-        const c = starPalette[colorIdx];
-        spCol[i3] = c.r;
-        spCol[i3 + 1] = c.g;
-        spCol[i3 + 2] = c.b;
-
-        const isBrightPinpoint = Math.random() < 0.08;
-        spSize[i] = isBrightPinpoint
-          ? 2.2 + Math.random() * 1.9
-          : 0.9 + Math.random() * 1.3;
-
-        const edgeFade = 1.0 - Math.pow(t, 2.4) * 0.6;
-        spOpacity[i] = (isBrightPinpoint ? 0.66 : 0.24 + Math.random() * 0.32) * edgeFade;
-      }
-
+      const isBright = Math.random() < 0.14;
+      spSize[i] = isBright ? 3.4 + Math.random() * 2.2 : 1.9 + Math.random() * 1.6;
       spPhase[i] = Math.random() * Math.PI * 2;
       spSpeed[i] = 0.25 + Math.random() * 0.55;
+      const edgeFade = 1.0 - Math.pow(t, 2.8) * 0.45;
+      spOpacity[i] = (isBright ? 0.85 : 0.46 + Math.random() * 0.34) * edgeFade;
     }
 
     const spiralGeo = new THREE.BufferGeometry();
@@ -378,8 +434,6 @@ export const RealisticGalaxyBackground: React.FC = () => {
     spiralGeo.setAttribute('aPhase', new THREE.BufferAttribute(spPhase, 1));
     spiralGeo.setAttribute('aSpeed', new THREE.BufferAttribute(spSpeed, 1));
     spiralGeo.setAttribute('aOpacity', new THREE.BufferAttribute(spOpacity, 1));
-
-    const mouse3DVec = new THREE.Vector3(0, 0, -12);
 
     const spiralMat = new THREE.ShaderMaterial({
       vertexShader: STAR_VERTEX_SHADER,
@@ -403,9 +457,9 @@ export const RealisticGalaxyBackground: React.FC = () => {
     spiralGroup.add(spiralPoints);
 
     // -------------------------------------------------------------------------
-    // 2. SPARSE HERO STARS WITH 4-POINT DIFFRACTION SPIKES
+    // 3. SPREAD-OUT HERO STARS WITH 4-POINT DIFFRACTION SPIKES
     // -------------------------------------------------------------------------
-    const spikeCount = isMobile ? 6 : 11;
+    const spikeCount = isMobile ? 8 : 14;
     const hkPos = new Float32Array(spikeCount * 3);
     const hkCol = new Float32Array(spikeCount * 3);
     const hkSize = new Float32Array(spikeCount);
@@ -414,23 +468,23 @@ export const RealisticGalaxyBackground: React.FC = () => {
 
     for (let i = 0; i < spikeCount; i++) {
       const i3 = i * 3;
-      const armIdx = i % arms;
-      const t = 0.16 + (i / spikeCount) * 0.72;
-      const radius = 4.0 + t * maxRadius;
-      const angle = (armIdx * Math.PI * 2) / arms + t * 4.8 + (Math.random() - 0.5) * 0.25;
+      // Golden-angle spread across the whole sky so hero stars never bunch up
+      const frac = (i + 0.5) / spikeCount;
+      const radius = 6.0 + Math.sqrt(frac) * (isMobile ? 22 : 34);
+      const angle = i * 2.39996; // golden angle in radians
 
-      hkPos[i3] = Math.cos(angle) * radius;
-      hkPos[i3 + 1] = Math.sin(angle) * radius;
-      hkPos[i3 + 2] = (Math.random() - 0.5) * 4.0;
+      hkPos[i3] = Math.cos(angle) * radius * 1.25;
+      hkPos[i3 + 1] = Math.sin(angle) * radius * 0.85;
+      hkPos[i3 + 2] = (Math.random() - 0.5) * 4.5;
 
       const c = i % 3 === 0 ? starPalette[3] : starPalette[0];
       hkCol[i3] = c.r;
       hkCol[i3 + 1] = c.g;
       hkCol[i3 + 2] = c.b;
 
-      hkSize[i] = 13 + Math.random() * 12;
+      hkSize[i] = 18 + Math.random() * 14;
       hkPhase[i] = Math.random() * Math.PI * 2;
-      hkOpacity[i] = 0.48 + Math.random() * 0.3;
+      hkOpacity[i] = 0.72 + Math.random() * 0.24;
     }
 
     const spikeGeo = new THREE.BufferGeometry();
@@ -466,67 +520,13 @@ export const RealisticGalaxyBackground: React.FC = () => {
       map: coreTexture,
       color: 0xeef6ff,
       transparent: true,
-      opacity: 0.3,
+      opacity: 0.28,
       depthWrite: false,
       blending: THREE.AdditiveBlending,
     });
     const coreSprite = new THREE.Sprite(coreSpriteMat);
-    coreSprite.scale.set(12, 12, 1);
+    coreSprite.scale.set(11, 11, 1);
     spiralGroup.add(coreSprite);
-
-    // -------------------------------------------------------------------------
-    // 3. WIDE-SPACED DEEP BACKGROUND STARFIELD
-    // -------------------------------------------------------------------------
-    const bgCount = isMobile ? 350 : 750;
-    const bgPos = new Float32Array(bgCount * 3);
-    const bgCol = new Float32Array(bgCount * 3);
-    const bgSize = new Float32Array(bgCount);
-    const bgPhase = new Float32Array(bgCount);
-    const bgSpeed = new Float32Array(bgCount);
-    const bgOpacity = new Float32Array(bgCount);
-
-    for (let i = 0; i < bgCount; i++) {
-      const i3 = i * 3;
-      bgPos[i3] = (Math.random() - 0.5) * 180;
-      bgPos[i3 + 1] = (Math.random() - 0.5) * 125;
-      bgPos[i3 + 2] = -122 + Math.random() * 140;
-
-      const c = starPalette[i % starPalette.length];
-      bgCol[i3] = c.r;
-      bgCol[i3 + 1] = c.g;
-      bgCol[i3 + 2] = c.b;
-
-      bgSize[i] = 0.85 + Math.pow(Math.random(), 2.6) * 2.1;
-      bgPhase[i] = Math.random() * Math.PI * 2;
-      bgSpeed[i] = 0.2 + Math.random() * 0.45;
-      bgOpacity[i] = 0.14 + Math.pow(Math.random(), 2.1) * 0.36;
-    }
-
-    const bgGeo = new THREE.BufferGeometry();
-    bgGeo.setAttribute('position', new THREE.BufferAttribute(bgPos, 3));
-    bgGeo.setAttribute('color', new THREE.BufferAttribute(bgCol, 3));
-    bgGeo.setAttribute('aSize', new THREE.BufferAttribute(bgSize, 1));
-    bgGeo.setAttribute('aPhase', new THREE.BufferAttribute(bgPhase, 1));
-    bgGeo.setAttribute('aSpeed', new THREE.BufferAttribute(bgSpeed, 1));
-    bgGeo.setAttribute('aOpacity', new THREE.BufferAttribute(bgOpacity, 1));
-
-    const bgMat = new THREE.ShaderMaterial({
-      vertexShader: BG_STAR_VERTEX_SHADER,
-      fragmentShader: BG_STAR_FRAGMENT_SHADER,
-      uniforms: {
-        uTime: { value: 0 },
-        uPixelRatio: { value: dpr },
-        uScrollProgress: { value: 0 },
-        uScrollVel: { value: 0 },
-      },
-      vertexColors: true,
-      transparent: true,
-      depthWrite: false,
-      blending: THREE.AdditiveBlending,
-    });
-
-    const bgStars = new THREE.Points(bgGeo, bgMat);
-    rootGroup.add(bgStars);
 
     // -------------------------------------------------------------------------
     // CALM, SMOOTH MOUSE & SCROLL STATE
@@ -549,9 +549,9 @@ export const RealisticGalaxyBackground: React.FC = () => {
     let scrollVelocity = 0;
 
     const raycaster = new THREE.Raycaster();
-    const mousePlane = new THREE.Plane(new THREE.Vector3(0, 0, 1), 12);
+    const mousePlane = new THREE.Plane(new THREE.Vector3(0, 0, 1), 8);
     const mouseNDCVec = new THREE.Vector2(0, 0);
-    const intersectPoint = new THREE.Vector3(0, 0, -12);
+    const intersectPoint = new THREE.Vector3(0, 0, -8);
 
     let animationFrameId = 0;
     let isPaused = document.hidden;
@@ -566,7 +566,7 @@ export const RealisticGalaxyBackground: React.FC = () => {
       );
       const delta = y - lastScrollY;
       lastScrollY = y;
-      scrollVelocity = Math.max(-1.6, Math.min(1.6, scrollVelocity + delta * 0.004));
+      scrollVelocity = Math.max(-1.5, Math.min(1.5, scrollVelocity + delta * 0.004));
       targetScrollRatio = Math.min(1, Math.max(0, y / maxScroll));
     };
 
@@ -610,7 +610,6 @@ export const RealisticGalaxyBackground: React.FC = () => {
       const dt = Math.min(clock.getDelta(), 0.05);
       const elapsed = clock.getElapsedTime();
 
-      // Gentle, heavily damped motion
       const mouseEase = 1 - Math.exp(-4.5 * dt);
       const cameraEase = 1 - Math.exp(-2.2 * dt);
       const scrollEase = 1 - Math.exp(-3.0 * dt);
@@ -632,32 +631,30 @@ export const RealisticGalaxyBackground: React.FC = () => {
 
       // Calm, refined scroll-driven 3D camera glide
       const s = currentScrollRatio;
-      const diveZ = 56 - s * 16; // 56 -> 40
-      const arcX = Math.sin(s * Math.PI * 0.75) * 3.8 + currentMouseNDCX * 1.8;
-      const arcY = -s * 3.2 + currentMouseNDCY * 1.2;
+      const diveZ = 50 - s * 14;
+      const arcX = Math.sin(s * Math.PI * 0.75) * 3.4 + currentMouseNDCX * 1.8;
+      const arcY = -s * 2.8 + currentMouseNDCY * 1.2;
 
       camera.position.set(arcX, arcY, diveZ);
       camera.lookAt(
         currentMouseNDCX * 0.7,
-        -s * 1.4 + currentMouseNDCY * 0.45,
-        -12 - s * 4
+        -s * 1.2 + currentMouseNDCY * 0.45,
+        -8 - s * 4
       );
 
       // Slow, majestic galactic rotation
-      const spinBoost = 1.0 + Math.abs(scrollVelocity) * 0.45;
-      spiralPoints.rotation.z -= dt * 0.012 * spinBoost;
-      spikeStars.rotation.z -= dt * 0.012 * spinBoost;
+      const spinBoost = 1.0 + Math.abs(scrollVelocity) * 0.4;
+      spiralPoints.rotation.z -= dt * 0.011 * spinBoost;
+      spikeStars.rotation.z -= dt * 0.011 * spinBoost;
 
-      // Subtle, controlled 3D tilt on scroll & mouse
-      spiralGroup.rotation.x = 0.24 + s * 0.38 - currentMouseNDCY * 0.09;
-      spiralGroup.rotation.y = -0.08 + s * 0.16 + currentMouseNDCX * 0.1;
-      spiralGroup.position.y = 1.0 + s * 2.0;
+      spiralGroup.rotation.x = 0.24 + s * 0.36 - currentMouseNDCY * 0.09;
+      spiralGroup.rotation.y = -0.08 + s * 0.14 + currentMouseNDCX * 0.1;
+      spiralGroup.position.y = 1.0 + s * 1.8;
 
-      // Project cursor onto 3D spiral plane
       mouseNDCVec.set(currentMouseNDCX, currentMouseNDCY);
       raycaster.setFromCamera(mouseNDCVec, camera);
       if (raycaster.ray.intersectPlane(mousePlane, intersectPoint)) {
-        mouse3DVec.lerp(intersectPoint, 0.16);
+        mouse3DVec.lerp(intersectPoint, 0.18);
       }
 
       spiralMat.uniforms.uTime.value = elapsed;
@@ -672,14 +669,15 @@ export const RealisticGalaxyBackground: React.FC = () => {
       spikeMat.uniforms.uScrollProgress.value = s;
 
       bgMat.uniforms.uTime.value = elapsed;
+      bgMat.uniforms.uMouseActive.value = currentMouseActive;
       bgMat.uniforms.uScrollProgress.value = s;
       bgMat.uniforms.uScrollVel.value = scrollVelocity;
 
-      const coreScale = 12 + s * 2.2 + Math.sin(elapsed * 0.7) * 0.3;
+      const coreScale = 11 + s * 2.0 + Math.sin(elapsed * 0.7) * 0.25;
       coreSprite.scale.set(coreScale, coreScale, 1);
-      coreSpriteMat.opacity = Math.max(0.16, 0.3 - s * 0.08);
+      coreSpriteMat.opacity = Math.max(0.16, 0.28 - s * 0.06);
 
-      bgStars.rotation.z += dt * 0.0018;
+      bgStars.rotation.z += dt * 0.0015;
 
       renderer.render(scene, camera);
 
