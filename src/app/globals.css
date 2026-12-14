@@ -353,27 +353,26 @@ body {
 
 /* Subtle Realistic Cosmic Vignette */
 .bg-radial-vignette {
-  background: radial-gradient(circle at 50% 45%, transparent 38%, rgba(4, 7, 17, 0.55) 78%, rgba(4, 7, 17, 0.92) 100%);
+  background: radial-gradient(circle at 50% 42%, transparent 22%, rgba(3, 5, 10, 0.65) 70%, rgba(3, 5, 10, 0.96) 100%);
 }
 
-/* 3D Spatial HUD Wrapper Utilities */
+/* 3D Spatial HUD Wrapper Utilities — dark smoked-glass realism */
 .galaxy-wrapper-3d {
-  opacity: 0.92;
+  opacity: 0.72;
 }
 
 html:not(.dark) .galaxy-wrapper-3d {
-  opacity: 0.14;
+  opacity: 0.1;
 }
 
 .hud-glass-3d {
-  background: linear-gradient(160deg, rgba(15, 23, 42, 0.74) 0%, rgba(7, 11, 22, 0.86) 100%);
+  background: linear-gradient(180deg, rgba(12, 18, 32, 0.84) 0%, rgba(7, 10, 18, 0.92) 100%);
   backdrop-filter: blur(18px);
   -webkit-backdrop-filter: blur(18px);
-  border: 1px solid rgba(56, 189, 248, 0.18);
+  border: 1px solid rgba(255, 255, 255, 0.08);
   box-shadow:
-    0 24px 60px -18px rgba(0, 0, 0, 0.82),
-    0 0 28px -10px rgba(56, 189, 248, 0.22),
-    inset 0 1px 0 0 rgba(255, 255, 255, 0.16);
+    0 20px 50px -20px rgba(0, 0, 0, 0.9),
+    inset 0 1px 0 0 rgba(255, 255, 255, 0.09);
 }
 
 .holo-border {
@@ -387,61 +386,33 @@ html:not(.dark) .galaxy-wrapper-3d {
   border-radius: inherit;
   padding: 1px;
   background: linear-gradient(
-    135deg,
-    rgba(56, 189, 248, 0.45),
-    rgba(139, 92, 246, 0.22),
-    rgba(16, 185, 129, 0.35),
-    rgba(56, 189, 248, 0.1)
+    180deg,
+    rgba(255, 255, 255, 0.14) 0%,
+    rgba(255, 255, 255, 0.03) 45%,
+    rgba(255, 255, 255, 0) 100%
   );
   -webkit-mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0);
   -webkit-mask-composite: xor;
   mask-composite: exclude;
   pointer-events: none;
-  opacity: 0.6;
-  transition: opacity 0.3s ease;
+  opacity: 0.7;
+  transition: opacity 0.35s ease;
 }
 
 .holo-border:hover::before {
   opacity: 1;
 }
 
-@keyframes portal-spin {
-  from {
-    transform: rotate(0deg);
-  }
-  to {
-    transform: rotate(360deg);
-  }
-}
-
-@keyframes portal-spin-reverse {
-  from {
-    transform: rotate(360deg);
-  }
-  to {
-    transform: rotate(0deg);
-  }
-}
-
-.portal-ring-spin {
-  animation: portal-spin 12s linear infinite;
-}
-
-.portal-ring-spin-reverse {
-  animation: portal-spin-reverse 18s linear infinite;
-}
-
 .spatial-card-lift {
   transform-style: preserve-3d;
-  transition: transform 0.35s cubic-bezier(0.16, 1, 0.3, 1), box-shadow 0.35s ease, border-color 0.25s ease;
+  transition: transform 0.45s cubic-bezier(0.22, 1, 0.36, 1), box-shadow 0.45s ease, border-color 0.3s ease;
 }
 
 .spatial-card-lift:hover {
-  transform: translateY(-4px) translateZ(14px);
+  transform: translateY(-2px);
   box-shadow:
-    0 28px 64px -18px rgba(0, 0, 0, 0.85),
-    0 0 36px -8px rgba(56, 189, 248, 0.28),
-    inset 0 1px 0 0 rgba(255, 255, 255, 0.22);
+    0 24px 54px -20px rgba(0, 0, 0, 0.92),
+    inset 0 1px 0 0 rgba(255, 255, 255, 0.14);
 }
 
 /* Functional Light Theme support when .dark is toggled off on <html> */

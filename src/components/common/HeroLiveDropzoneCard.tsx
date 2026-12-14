@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useRef } from 'react';
+import React, { useState, useRef, useEffect } from 'react';
 import Link from 'next/link';
 import { setPendingFiles } from '@/lib/pending-file-store';
 import {
@@ -25,9 +25,36 @@ interface RecommendedTool {
 export const HeroLiveDropzoneCard: React.FC = () => {
   const [file, setFile] = useState<File | null>(null);
   const [isDragOver, setIsDragOver] = useState(false);
-  const [tilt, setTilt] = useState({ rx: 0, ry: 0, gx: 50, gy: 50 });
-  const [isHovered, setIsHovered] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const cardRef = useRef<HTMLDivElement>(null);
+  const glareRef = useRef<HTMLDivElement>(null);
+
+  // Smooth rAF spring interpolation for realistic physical glass tilt
+  const targetRef = useRef({ rx: 0, ry: 0, gx: 50, gy: 35, active: false });
+  const currentRef = useRef({ rx: 0, ry: 0, gx: 50, gy: 35 });
+
+  useEffect(() => {
+    let rafId = 0;
+    const tick = () => {
+      const t = targetRef.current;
+      const c = currentRef.current;
+      c.rx += (t.rx - c.rx) * 0.08;
+      c.ry += (t.ry - c.ry) * 0.08;
+      c.gx += (t.gx - c.gx) * 0.1;
+      c.gy += (t.gy - c.gy) * 0.1;
+
+      if (cardRef.current) {
+        cardRef.current.style.transform = `rotateX(${c.rx.toFixed(2)}deg) rotateY(${c.ry.toFixed(2)}deg)`;
+      }
+      if (glareRef.current) {
+        glareRef.current.style.opacity = t.active ? '1' : '0';
+        glareRef.current.style.background = `radial-gradient(420px circle at ${c.gx.toFixed(1)}% ${c.gy.toFixed(1)}%, rgba(255, 255, 255, 0.07) 0%, transparent 65%)`;
+      }
+      rafId = requestAnimationFrame(tick);
+    };
+    rafId = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(rafId);
+  }, []);
 
   const handleMouseMove = (e: React.MouseEvent<HTMLDivElement>) => {
     const rect = e.currentTarget.getBoundingClientRect();
@@ -35,17 +62,17 @@ export const HeroLiveDropzoneCard: React.FC = () => {
     const y = e.clientY - rect.top;
     const nx = (x - rect.width / 2) / (rect.width / 2);
     const ny = (y - rect.height / 2) / (rect.height / 2);
-    setTilt({
-      rx: -ny * 6.5,
-      ry: nx * 6.5,
+    targetRef.current = {
+      rx: -ny * 3.5,
+      ry: nx * 3.5,
       gx: (x / rect.width) * 100,
       gy: (y / rect.height) * 100,
-    });
+      active: true,
+    };
   };
 
   const handleMouseLeave = () => {
-    setIsHovered(false);
-    setTilt({ rx: 0, ry: 0, gx: 50, gy: 50 });
+    targetRef.current = { rx: 0, ry: 0, gx: 50, gy: 35, active: false };
   };
 
   const handleDrop = (e: React.DragEvent<HTMLDivElement>) => {
@@ -67,7 +94,6 @@ export const HeroLiveDropzoneCard: React.FC = () => {
     return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
   };
 
-  // Compute smart recommended tools based on file extension & MIME
   const recommendations: RecommendedTool[] = React.useMemo(() => {
     if (!file) return [];
     const name = file.name.toLowerCase();
@@ -265,10 +291,10 @@ export const HeroLiveDropzoneCard: React.FC = () => {
   }, [file]);
 
   return (
-    <div className="max-w-3xl mx-auto px-4 perspective-1200" style={{ perspective: '1200px' }}>
-      {/* 1. INITIAL EMPTY 3D PORTAL DROPZONE STATE */}
+    <div className="max-w-3xl mx-auto px-4" style={{ perspective: '1400px' }}>
       {!file ? (
         <div
+          ref={cardRef}
           onDragOver={(e) => {
             e.preventDefault();
             setIsDragOver(true);
@@ -276,40 +302,22 @@ export const HeroLiveDropzoneCard: React.FC = () => {
           onDragLeave={() => setIsDragOver(false)}
           onDrop={handleDrop}
           onMouseMove={handleMouseMove}
-          onMouseEnter={() => setIsHovered(true)}
           onMouseLeave={handleMouseLeave}
           onClick={() => fileInputRef.current?.click()}
-          className={`relative p-6 sm:p-8 rounded-3xl border-2 border-dashed transition-all duration-300 cursor-pointer text-center overflow-hidden hud-glass-3d holo-border ${
+          className={`relative p-6 sm:p-8 rounded-3xl border border-dashed transition-colors duration-300 cursor-pointer text-center overflow-hidden hud-glass-3d will-change-transform ${
             isDragOver
-              ? 'border-cyan-400 bg-cyan-500/15 scale-[1.02] shadow-[0_0_55px_rgba(6,182,212,0.45)]'
-              : 'border-cyan-500/25 hover:border-cyan-400/60'
+              ? 'border-blue-400/70 bg-blue-500/10 shadow-[0_24px_60px_-15px_rgba(37,99,235,0.35)]'
+              : 'border-white/15 hover:border-white/25'
           }`}
-          style={{
-            transform: isDragOver
-              ? 'rotateX(0deg) rotateY(0deg) translateZ(24px) scale(1.02)'
-              : isHovered
-              ? `rotateX(${tilt.rx.toFixed(2)}deg) rotateY(${tilt.ry.toFixed(2)}deg) translateZ(14px)`
-              : 'rotateX(0deg) rotateY(0deg) translateZ(0px)',
-            transformStyle: 'preserve-3d',
-            transition: isHovered
-              ? 'transform 0.1s ease-out, box-shadow 0.25s ease, border-color 0.25s ease'
-              : 'transform 0.45s cubic-bezier(0.16, 1, 0.3, 1), box-shadow 0.35s ease, border-color 0.25s ease',
-          }}
+          style={{ transformStyle: 'preserve-3d' }}
         >
-          {/* Dynamic Holographic Glare */}
+          {/* Subtle glass reflection */}
           <div
+            ref={glareRef}
             className="pointer-events-none absolute -inset-px rounded-3xl transition-opacity duration-300"
-            style={{
-              opacity: isHovered || isDragOver ? 0.75 : 0,
-              background: `radial-gradient(420px circle at ${tilt.gx}% ${tilt.gy}%, rgba(56, 189, 248, 0.22) 0%, rgba(139, 92, 246, 0.08) 45%, transparent 78%)`,
-            }}
+            style={{ opacity: 0 }}
           />
-
-          {/* HUD Corner Brackets */}
-          <div className="pointer-events-none absolute top-3 left-3 w-4 h-4 border-t-2 border-l-2 border-cyan-400/50 rounded-tl-md" />
-          <div className="pointer-events-none absolute top-3 right-3 w-4 h-4 border-t-2 border-r-2 border-cyan-400/50 rounded-tr-md" />
-          <div className="pointer-events-none absolute bottom-3 left-3 w-4 h-4 border-b-2 border-l-2 border-cyan-400/50 rounded-bl-md" />
-          <div className="pointer-events-none absolute bottom-3 right-3 w-4 h-4 border-b-2 border-r-2 border-cyan-400/50 rounded-br-md" />
+          <div className="absolute inset-x-0 top-0 h-[1px] bg-gradient-to-r from-transparent via-white/15 to-transparent pointer-events-none" />
 
           <input
             ref={fileInputRef}
@@ -322,75 +330,51 @@ export const HeroLiveDropzoneCard: React.FC = () => {
             className="relative z-10 flex flex-col items-center space-y-3"
             style={{ transformStyle: 'preserve-3d' }}
           >
-            {/* 3D Rotating Energy Portal Icon */}
             <div
-              className="relative w-20 h-20 flex items-center justify-center"
-              style={{ transform: 'translateZ(36px)' }}
+              className="w-14 h-14 rounded-2xl bg-gradient-to-b from-slate-800 to-slate-900 border border-white/15 text-blue-400 flex items-center justify-center shadow-lg"
+              style={{ transform: 'translateZ(20px)' }}
             >
-              <div
-                className={`absolute inset-0 rounded-full border border-dashed border-cyan-400/50 ${
-                  isDragOver ? 'animate-spin' : 'portal-ring-spin'
-                }`}
-              />
-              <div
-                className={`absolute inset-1.5 rounded-full border border-purple-400/40 ${
-                  isDragOver ? 'animate-ping' : 'portal-ring-spin-reverse'
-                }`}
-              />
-              <div className="w-14 h-14 rounded-2xl bg-gradient-to-tr from-blue-600 via-indigo-600 to-cyan-400 text-white flex items-center justify-center shadow-[0_0_28px_rgba(56,189,248,0.45)]">
-                <UploadCloud className="w-7 h-7" />
-              </div>
-              <span className="absolute top-1 right-1 flex h-3 w-3">
-                <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-cyan-400 opacity-75" />
-                <span className="relative inline-flex rounded-full h-3 w-3 bg-cyan-400" />
-              </span>
+              <UploadCloud className="w-7 h-7" />
             </div>
 
-            <div style={{ transform: 'translateZ(24px)' }}>
-              <h3 className="text-base sm:text-lg font-bold text-white tracking-tight">
-                {isDragOver
-                  ? 'Release to Enter the 3D File Portal'
-                  : 'Drop any file for Instant Live Preview & Smart Tools'}
+            <div style={{ transform: 'translateZ(14px)' }}>
+              <h3 className="text-base sm:text-lg font-bold text-slate-100 tracking-tight">
+                Drop any file for Instant Live Preview &amp; Smart Tools
               </h3>
               <p className="text-xs text-slate-400 mt-1 max-w-md mx-auto">
                 Drag a PDF, image, document, or spreadsheet here — FileForge instantly detects the file and matches the best tools.
               </p>
             </div>
 
-            {/* 3D Floating Format Chips */}
             <div
               className="flex flex-wrap items-center justify-center gap-2 pt-1 text-[11px] font-mono text-slate-400"
-              style={{ transform: 'translateZ(20px)' }}
+              style={{ transform: 'translateZ(10px)' }}
             >
-              <span className="px-2.5 py-0.5 rounded-full bg-rose-500/15 border border-rose-500/30 text-rose-300 badge-3d">
+              <span className="px-2.5 py-0.5 rounded-full bg-white/[0.04] border border-white/10 text-rose-300/90">
                 .PDF
               </span>
-              <span className="px-2.5 py-0.5 rounded-full bg-emerald-500/15 border border-emerald-500/30 text-emerald-300 badge-3d">
+              <span className="px-2.5 py-0.5 rounded-full bg-white/[0.04] border border-white/10 text-emerald-300/90">
                 .PNG / .JPG
               </span>
-              <span className="px-2.5 py-0.5 rounded-full bg-blue-500/15 border border-blue-500/30 text-blue-300 badge-3d">
+              <span className="px-2.5 py-0.5 rounded-full bg-white/[0.04] border border-white/10 text-blue-300/90">
                 .DOCX
               </span>
-              <span className="px-2.5 py-0.5 rounded-full bg-amber-500/15 border border-amber-500/30 text-amber-300 badge-3d">
+              <span className="px-2.5 py-0.5 rounded-full bg-white/[0.04] border border-white/10 text-amber-300/90">
                 .XLSX / .CSV
               </span>
             </div>
 
-            <div
-              className="pt-1 flex items-center gap-1.5 text-[11px] text-emerald-400 font-medium"
-              style={{ transform: 'translateZ(14px)' }}
-            >
+            <div className="pt-1 flex items-center gap-1.5 text-[11px] text-emerald-400/90 font-medium">
               <CheckCircle2 className="w-3.5 h-3.5" />
               <span>100% Client-Side WASM • Zero bytes leave your browser</span>
             </div>
           </div>
         </div>
       ) : (
-        /* 2. LIVE INTERACTIVE 3D FILE PREVIEW CARD */
-        <div className="p-5 sm:p-6 rounded-3xl hud-glass-3d holo-border border border-cyan-500/35 shadow-[0_0_50px_-10px_rgba(6,182,212,0.3)] space-y-5 animate-in fade-in zoom-in-95 duration-200">
+        <div className="p-5 sm:p-6 rounded-3xl hud-glass-3d border border-white/15 space-y-5 animate-in fade-in zoom-in-95 duration-200">
           <div className="flex items-center justify-between gap-3 pb-3 border-b border-white/10">
             <div className="flex items-center gap-3.5 min-w-0">
-              <div className="w-12 h-12 rounded-2xl bg-gradient-to-tr from-cyan-500 to-blue-600 text-white flex items-center justify-center shrink-0 shadow-lg shadow-cyan-500/25">
+              <div className="w-12 h-12 rounded-2xl bg-gradient-to-b from-slate-800 to-slate-900 border border-white/15 text-blue-400 flex items-center justify-center shrink-0 shadow-lg">
                 <FileText className="w-6 h-6" />
               </div>
               <div className="min-w-0 text-left">
@@ -398,7 +382,7 @@ export const HeroLiveDropzoneCard: React.FC = () => {
                   <h4 className="text-sm sm:text-base font-bold text-white truncate max-w-xs sm:max-w-md">
                     {file.name}
                   </h4>
-                  <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-cyan-500/15 border border-cyan-500/35 text-cyan-300 font-bold uppercase shrink-0">
+                  <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-white/[0.06] border border-white/12 text-slate-300 font-bold uppercase shrink-0">
                     {file.name.split('.').pop() || 'FILE'}
                   </span>
                 </div>
@@ -426,7 +410,7 @@ export const HeroLiveDropzoneCard: React.FC = () => {
           <div className="space-y-2.5">
             <div className="flex items-center justify-between text-xs">
               <span className="font-bold text-white flex items-center gap-1.5">
-                <Sparkles className="w-4 h-4 text-cyan-400" />
+                <Sparkles className="w-4 h-4 text-blue-400" />
                 Recommended Tools For This File:
               </span>
               <span className="text-[11px] text-slate-400">Click to launch immediately</span>
@@ -440,19 +424,19 @@ export const HeroLiveDropzoneCard: React.FC = () => {
                   onClick={() => {
                     if (file) setPendingFiles([file]);
                   }}
-                  className="spatial-card-lift p-3.5 rounded-2xl bg-slate-950/75 hover:bg-blue-600/20 border border-white/10 hover:border-cyan-400/50 transition group flex items-center justify-between cursor-pointer"
+                  className="spatial-card-lift p-3.5 rounded-2xl bg-slate-950/75 hover:bg-slate-900/90 border border-white/10 hover:border-white/20 transition group flex items-center justify-between cursor-pointer"
                 >
                   <div className="flex items-center gap-3 truncate text-left">
-                    <div className="w-8 h-8 rounded-xl bg-white/5 flex items-center justify-center text-cyan-400 group-hover:scale-110 transition shrink-0">
+                    <div className="w-8 h-8 rounded-xl bg-white/5 flex items-center justify-center text-blue-400 group-hover:scale-105 transition shrink-0">
                       <Zap className="w-4 h-4" />
                     </div>
                     <div className="truncate">
                       <div className="flex items-center gap-2">
-                        <span className="text-xs sm:text-sm font-bold text-white group-hover:text-cyan-400 transition truncate">
+                        <span className="text-xs sm:text-sm font-bold text-white group-hover:text-blue-300 transition truncate">
                           {rec.name}
                         </span>
                         {rec.badge && (
-                          <span className="text-[9px] font-bold px-1.5 py-0.2 rounded bg-cyan-500/20 text-cyan-300 uppercase shrink-0">
+                          <span className="text-[9px] font-bold px-1.5 py-0.2 rounded bg-white/10 text-slate-200 uppercase shrink-0">
                             {rec.badge}
                           </span>
                         )}
@@ -461,7 +445,7 @@ export const HeroLiveDropzoneCard: React.FC = () => {
                     </div>
                   </div>
 
-                  <ArrowRight className="w-4 h-4 text-slate-500 group-hover:text-cyan-400 group-hover:translate-x-1 transition shrink-0 ml-2" />
+                  <ArrowRight className="w-4 h-4 text-slate-500 group-hover:text-slate-200 group-hover:translate-x-1 transition shrink-0 ml-2" />
                 </Link>
               ))}
             </div>
