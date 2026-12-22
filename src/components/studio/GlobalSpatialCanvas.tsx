@@ -312,6 +312,10 @@ const SilkWaveRig: React.FC<{ worldRef: React.MutableRefObject<SpatialWorldState
   const primarySilkRef = useRef<THREE.Mesh>(null);
   const mistSilkRef = useRef<THREE.Mesh>(null);
   const particlesRef = useRef<THREE.Points>(null);
+  const forgeGroupRef = useRef<THREE.Group>(null);
+  const forgeInnerRef = useRef<THREE.Mesh>(null);
+  const forgeWireRef = useRef<THREE.Mesh>(null);
+  const forgeRingRef = useRef<THREE.Mesh>(null);
 
   const smooth = useRef({
     ndcX: 0,
@@ -348,6 +352,48 @@ const SilkWaveRig: React.FC<{ worldRef: React.MutableRefObject<SpatialWorldState
   // Two high-subdivision organic silk surfaces (zero hard edges or discrete meshes)
   const primaryGeo = useMemo(() => new THREE.PlaneGeometry(34, 24, 176, 128), []);
   const mistGeo = useMemo(() => new THREE.PlaneGeometry(38, 26, 110, 80), []);
+
+  // Subtle 3D Refractive Forge Core centerpiece (scales down cleanly in tool workspaces)
+  const coreInnerGeo = useMemo(() => new THREE.IcosahedronGeometry(1.55, 0), []);
+  const coreWireGeo = useMemo(() => new THREE.IcosahedronGeometry(1.72, 1), []);
+  const coreRingGeo = useMemo(() => new THREE.TorusGeometry(2.35, 0.012, 8, 96), []);
+
+  const coreInnerMat = useMemo(
+    () =>
+      new THREE.MeshBasicMaterial({
+        color: '#7dd3fc',
+        transparent: true,
+        opacity: 0.075,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+      }),
+    []
+  );
+
+  const coreWireMat = useMemo(
+    () =>
+      new THREE.MeshBasicMaterial({
+        color: '#a5b4fc',
+        wireframe: true,
+        transparent: true,
+        opacity: 0.18,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+      }),
+    []
+  );
+
+  const coreRingMat = useMemo(
+    () =>
+      new THREE.MeshBasicMaterial({
+        color: '#7dd3fc',
+        transparent: true,
+        opacity: 0.24,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+      }),
+    []
+  );
 
   const particleGeo = useMemo(() => {
     const count = 135;
@@ -468,11 +514,30 @@ const SilkWaveRig: React.FC<{ worldRef: React.MutableRefObject<SpatialWorldState
       primaryGeo.dispose();
       mistGeo.dispose();
       particleGeo.dispose();
+      coreInnerGeo.dispose();
+      coreWireGeo.dispose();
+      coreRingGeo.dispose();
       primaryMat.dispose();
       mistMat.dispose();
       particleMat.dispose();
+      coreInnerMat.dispose();
+      coreWireMat.dispose();
+      coreRingMat.dispose();
     };
-  }, [primaryGeo, mistGeo, particleGeo, primaryMat, mistMat, particleMat]);
+  }, [
+    primaryGeo,
+    mistGeo,
+    particleGeo,
+    coreInnerGeo,
+    coreWireGeo,
+    coreRingGeo,
+    primaryMat,
+    mistMat,
+    particleMat,
+    coreInnerMat,
+    coreWireMat,
+    coreRingMat,
+  ]);
 
   useFrame((state, delta) => {
     const dt = Math.min(delta, 0.05);
@@ -595,6 +660,40 @@ const SilkWaveRig: React.FC<{ worldRef: React.MutableRefObject<SpatialWorldState
       pMat.uniforms.uColorSecondary.value.copy(secondaryColor);
       pMat.uniforms.uIsDark.value = w.isDark ? 1.0 : 0.0;
     }
+
+    if (forgeGroupRef.current) {
+      const calmScale = 1.0 - s.workspaceMix * 0.45;
+      const scrollFade = Math.max(0.25, 1.0 - s.scroll * 0.85);
+      const activeScale = calmScale * (1.0 + s.drag * 0.08 + s.proc * 0.06);
+      forgeGroupRef.current.scale.setScalar(activeScale);
+      forgeGroupRef.current.position.set(
+        1.15 + s.ndcX * 0.45 * (1 - s.workspaceMix * 0.5),
+        0.55 + s.ndcY * 0.3 * (1 - s.workspaceMix * 0.5) - s.scroll * 0.9,
+        1.1 - s.workspaceMix * 1.4
+      );
+      forgeGroupRef.current.rotation.y = s.wavePhase * 0.45 + s.ndcX * 0.35;
+      forgeGroupRef.current.rotation.x = Math.sin(s.wavePhase * 0.35) * 0.25 - s.ndcY * 0.25;
+
+      const darkFactor = w.isDark ? 1.0 : 0.45;
+      if (forgeInnerRef.current) {
+        const mat = forgeInnerRef.current.material as THREE.MeshBasicMaterial;
+        mat.color.copy(primaryColor);
+        mat.opacity = 0.075 * scrollFade * (1 - s.workspaceMix * 0.65) * darkFactor;
+      }
+      if (forgeWireRef.current) {
+        const mat = forgeWireRef.current.material as THREE.MeshBasicMaterial;
+        mat.color.copy(secondaryColor);
+        mat.opacity = (0.18 + s.drag * 0.14) * scrollFade * (1 - s.workspaceMix * 0.6) * darkFactor;
+        forgeWireRef.current.rotation.y = -s.wavePhase * 0.32;
+        forgeWireRef.current.rotation.z = s.wavePhase * 0.2;
+      }
+      if (forgeRingRef.current) {
+        const mat = forgeRingRef.current.material as THREE.MeshBasicMaterial;
+        mat.color.copy(primaryColor);
+        mat.opacity = 0.24 * scrollFade * (1 - s.workspaceMix * 0.65) * darkFactor;
+        forgeRingRef.current.rotation.z = s.wavePhase * 0.5;
+      }
+    }
   });
 
   return (
@@ -618,6 +717,18 @@ const SilkWaveRig: React.FC<{ worldRef: React.MutableRefObject<SpatialWorldState
         position={[0, -0.35, -0.3]}
         rotation={[-0.34, 0, -0.02]}
       />
+
+      {/* Sculptural 3D Refractive Forge Core */}
+      <group ref={forgeGroupRef} position={[1.15, 0.55, 1.1]}>
+        <mesh ref={forgeInnerRef} geometry={coreInnerGeo} material={coreInnerMat} />
+        <mesh ref={forgeWireRef} geometry={coreWireGeo} material={coreWireMat} />
+        <mesh
+          ref={forgeRingRef}
+          geometry={coreRingGeo}
+          material={coreRingMat}
+          rotation={[Math.PI * 0.36, Math.PI * 0.18, 0]}
+        />
+      </group>
 
       {/* Spatial Luminescence Particle Field */}
       <points ref={particlesRef} geometry={particleGeo} material={particleMat} />

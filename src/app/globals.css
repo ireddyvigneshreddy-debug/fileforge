@@ -467,6 +467,37 @@ body {
   animation: progress-flow 2.2s linear infinite;
 }
 
+@keyframes signal-flow {
+  0% { transform: translateX(-100%); opacity: 0; }
+  20% { opacity: 1; }
+  80% { opacity: 1; }
+  100% { transform: translateX(300%); opacity: 0; }
+}
+
+.animate-signal-flow {
+  animation: signal-flow 2.4s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+}
+
+/* Architectural Bento Surface */
+.bento-cell {
+  background: rgba(11, 12, 17, 0.82);
+  border: 1px solid rgba(243, 242, 238, 0.12);
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
+  box-shadow:
+    0 24px 60px -24px rgba(0, 0, 0, 0.88),
+    inset 0 1px 0 0 rgba(243, 242, 238, 0.08);
+  transition: border-color 0.28s ease, box-shadow 0.3s ease, background-color 0.28s ease;
+}
+
+.bento-cell:hover {
+  border-color: rgba(125, 211, 252, 0.42);
+  box-shadow:
+    0 28px 68px -22px rgba(0, 0, 0, 0.94),
+    0 0 28px -12px rgba(125, 211, 252, 0.18),
+    inset 0 1px 0 0 rgba(243, 242, 238, 0.14);
+}
+
 @media (prefers-reduced-motion: reduce) {
   .gradient-text,
   .animate-marquee,
@@ -478,6 +509,7 @@ body {
   .animate-card-enter,
   .animate-aura-breathe,
   .animate-progress-flow,
+  .animate-signal-flow,
   .animate-float,
   .animate-pulse-subtle {
     animation: none !important;
@@ -493,8 +525,9 @@ html:not(.dark) body {
 html:not(.dark) .studio-glass,
 html:not(.dark) .studio-glass-strong,
 html:not(.dark) .glass-panel,
-html:not(.dark) .hud-glass-3d {
-  background: rgba(255, 255, 255, 0.82) !important;
+html:not(.dark) .hud-glass-3d,
+html:not(.dark) .bento-cell {
+  background: rgba(255, 255, 255, 0.86) !important;
   border-color: rgba(9, 9, 13, 0.12) !important;
   color: #09090d !important;
   box-shadow: 0 20px 44px -20px rgba(9, 9, 13, 0.14), inset 0 1px 0 rgba(255, 255, 255, 0.8) !important;
