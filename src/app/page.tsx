@@ -6,8 +6,8 @@ import { Navbar } from '@/components/layout/Navbar';
 import { Footer } from '@/components/layout/Footer';
 import { QuickFindModal } from '@/components/common/QuickFindModal';
 import { InteractiveToolCard } from '@/components/common/InteractiveToolCard';
-import { Hero3DStage } from '@/components/common/Hero3DStage';
 import { HeroLiveDropzoneCard } from '@/components/common/HeroLiveDropzoneCard';
+import { KineticBentoShowcase } from '@/components/studio/KineticBentoShowcase';
 import { ScrollReveal3D } from '@/components/common/ScrollReveal3D';
 import { FeedbackReportBlock } from '@/components/common/FeedbackReportBlock';
 import { GlobalDropDetector } from '@/components/common/GlobalDropDetector';
@@ -18,7 +18,6 @@ import type { SpatialModule } from '@/components/studio/spatial-world-types';
 import {
   MaskedHeading,
   CrosshairDivider,
-  CrosshairCorners,
 } from '@/components/studio/EditorialPrimitives';
 import { useStudio } from '@/components/studio/StudioShell';
 import { TOOLS, CATEGORIES, ToolCategory, ToolDefinition } from '@/lib/tools-registry';
@@ -34,10 +33,6 @@ import {
   Layers,
   ArrowUpRight,
   ArrowDown,
-  History,
-  FileCode,
-  Type,
-  Activity,
 } from 'lucide-react';
 
 const MODULE_ORDER: ToolCategory[] = ['ai', 'pdf', 'image', 'document', 'utility'];
@@ -252,164 +247,174 @@ export default function HomePage() {
       <QuickFindModal isOpen={isQuickFindOpen} onClose={() => setIsQuickFindOpen(false)} />
 
       {/* ================================================================= */}
-      {/* FULL-VIEWPORT INTERACTIVE 3D HERO STAGE (UNIFIED ROOT WEBGL)      */}
+      {/* ASYMMETRIC SPLIT-SCREEN HERO + LIVE DROP DOCK (UNIFIED WEBGL)     */}
       {/* ================================================================= */}
       <section
         data-spatial-section="hero"
-        className="relative min-h-[calc(100vh-4rem)] flex flex-col items-center justify-between pt-10 sm:pt-14 pb-0 overflow-hidden border-b border-[#f3f2ee]/10 bg-transparent text-[#f3f2ee]"
+        className="relative min-h-[calc(100vh-4rem)] flex flex-col justify-between pt-8 sm:pt-12 pb-0 overflow-hidden border-b border-[#f3f2ee]/10 bg-transparent text-[#f3f2ee]"
       >
         {/* Subtle Editorial Scrim over Root Persistent 3D World */}
         <div
           aria-hidden="true"
-          className="absolute inset-0 z-0 pointer-events-none bg-gradient-to-b from-[#060609]/15 via-transparent to-[#060609]/45"
+          className="absolute inset-0 z-0 pointer-events-none bg-gradient-to-b from-[#060609]/20 via-transparent to-[#060609]/50"
         />
 
-        {/* Living Breathing Prism Aura + Orbital Rings behind Hero */}
+        {/* Living Breathing Prism Aura + Orbital Rings behind Split Seam */}
         <div
           aria-hidden="true"
-          className="pointer-events-none absolute left-1/2 top-[44%] w-[min(90vw,680px)] h-[min(90vw,680px)] -translate-x-1/2 -translate-y-1/2 z-0"
+          className="pointer-events-none absolute left-[58%] top-[46%] w-[min(90vw,680px)] h-[min(90vw,680px)] -translate-x-1/2 -translate-y-1/2 z-0"
         >
           <div className="absolute left-1/2 top-1/2 w-full h-full rounded-full bg-[radial-gradient(circle,rgba(125,211,252,0.16)_0%,rgba(165,180,252,0.08)_42%,transparent_72%)] blur-2xl animate-aura-breathe" />
           <div className="absolute inset-10 rounded-full border border-[#7dd3fc]/10 border-dashed animate-orbit-slow" />
           <div className="absolute inset-24 rounded-full border border-[#a5b4fc]/10 animate-orbit-reverse" />
         </div>
 
-        <div aria-hidden="true" className="h-2" />
+        <div aria-hidden="true" className="h-1" />
 
-        {/* Center Editorial Typography & Command Search */}
-        <div className="relative z-10 max-w-5xl mx-auto w-full px-4 sm:px-6 lg:px-8 text-center space-y-7 my-auto pb-8">
-          {/* Live Studio Telemetry Pill */}
-          <div className="inline-flex items-center gap-2.5 px-4 py-1.5 rounded-[100px] studio-glass text-[11px] font-mono-studio uppercase tracking-[0.18em] text-[#d8d7d0]">
-            <span className="flex items-end gap-[2.5px] h-3" aria-hidden="true">
-              <span className="w-[2px] h-full rounded-full bg-[#7dd3fc] animate-eq-bar" style={{ animationDelay: '0ms' }} />
-              <span className="w-[2px] h-full rounded-full bg-emerald-400 animate-eq-bar" style={{ animationDelay: '180ms' }} />
-              <span className="w-[2px] h-full rounded-full bg-[#a5b4fc] animate-eq-bar" style={{ animationDelay: '360ms' }} />
-              <span className="w-[2px] h-full rounded-full bg-[#7dd3fc] animate-eq-bar" style={{ animationDelay: '520ms' }} />
-            </span>
-            <span>{TOOLS.length} WASM Engines Online</span>
-            <span className="text-[#9395a0]">•</span>
-            <span className="text-emerald-300">Zero Uploads</span>
-          </div>
+        {/* Asymmetric 12-Col Split Hero */}
+        <div className="relative z-10 max-w-7xl mx-auto w-full px-4 sm:px-6 lg:px-8 my-auto py-8 lg:py-12">
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 lg:gap-10 items-center">
+            {/* LEFT 7 COLS: Editorial Typography, CTAs & Command Search */}
+            <div className="lg:col-span-7 text-center lg:text-left space-y-6">
+              {/* Live Studio Telemetry Pill */}
+              <div className="inline-flex items-center gap-2.5 px-4 py-1.5 rounded-[100px] studio-glass text-[11px] font-mono-studio uppercase tracking-[0.18em] text-[#d8d7d0]">
+                <span className="flex items-end gap-[2.5px] h-3" aria-hidden="true">
+                  <span className="w-[2px] h-full rounded-full bg-[#7dd3fc] animate-eq-bar" style={{ animationDelay: '0ms' }} />
+                  <span className="w-[2px] h-full rounded-full bg-emerald-400 animate-eq-bar" style={{ animationDelay: '180ms' }} />
+                  <span className="w-[2px] h-full rounded-full bg-[#a5b4fc] animate-eq-bar" style={{ animationDelay: '360ms' }} />
+                  <span className="w-[2px] h-full rounded-full bg-[#7dd3fc] animate-eq-bar" style={{ animationDelay: '520ms' }} />
+                </span>
+                <span>{TOOLS.length} WASM Engines Online</span>
+                <span className="text-[#9395a0]">•</span>
+                <span className="text-emerald-300">Zero Uploads</span>
+              </div>
 
-          <MaskedHeading
-            as="h1"
-            trigger="mount"
-            className="font-bold text-[#f3f2ee] leading-[0.95]"
-            lineClassName="text-[clamp(2.65rem,6.9vw,6.25rem)] tracking-[-0.04em]"
-            lines={[
-              <span key="l1">Sculpting Every File.</span>,
-              <span key="l2" className="gradient-text">
-                Instantly In-Browser.
-              </span>,
-            ]}
-          />
-
-          <p className="text-sm sm:text-base text-[#d8d7d0]/85 max-w-xl mx-auto leading-relaxed">
-            A tactile, zero-upload creative studio for PDF engineering, forensic verification,
-            camera scanning, WASM OCR, and lossless media transformations.
-          </p>
-
-          {/* Editorial Magnetic Pill CTAs */}
-          <div className="flex flex-wrap items-center justify-center gap-3 pt-1">
-            <MagneticPill
-              variant="alabaster"
-              onClick={() => scrollTo('#catalog', -82)}
-              className="px-7 py-3"
-            >
-              <span>Explore {TOOLS.length} Tools</span>
-              <ArrowDown className="w-4 h-4" />
-            </MagneticPill>
-
-            <MagneticPill
-              variant="glass"
-              href="/tools/fraud-detector"
-              className="px-6 py-3"
-            >
-              <ShieldAlert className="w-4 h-4 text-[#7dd3fc]" />
-              <span>Forensic Tamper Lab</span>
-              <ArrowUpRight className="w-4 h-4" />
-            </MagneticPill>
-          </div>
-
-          {/* Interactive Command Search Bar */}
-          <div className="max-w-xl mx-auto relative pt-2">
-            <div className="flex items-center studio-glass-strong hover:border-[#f3f2ee]/35 focus-within:border-[#7dd3fc]/70 rounded-[100px] px-5 py-3.5 transition-all duration-300">
-              <Search className="w-4 h-4 text-[#7dd3fc] mr-3 shrink-0" />
-              <input
-                ref={searchInputRef}
-                type="text"
-                value={searchQuery}
-                onFocus={() => setIsSearchFocused(true)}
-                onBlur={() => setTimeout(() => setIsSearchFocused(false), 200)}
-                onChange={(e) => {
-                  setSearchQuery(e.target.value);
-                  setIsSearchFocused(true);
-                }}
-                placeholder={`Search ${TOOLS.length} tools (compress pdf, ocr, reorder, qr)...`}
-                className="w-full bg-transparent text-sm text-[#f3f2ee] placeholder-[#9395a0] focus:outline-none"
+              <MaskedHeading
+                as="h1"
+                trigger="mount"
+                className="font-bold text-[#f3f2ee] leading-[0.94]"
+                lineClassName="text-[clamp(2.5rem,5.4vw,4.9rem)] tracking-[-0.04em]"
+                lines={[
+                  <span key="l1">Sculpting Every File.</span>,
+                  <span key="l2" className="gradient-text">
+                    Instantly In-Browser.
+                  </span>,
+                ]}
               />
 
-              {searchQuery ? (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setSearchQuery('');
-                    setIsSearchFocused(false);
-                  }}
-                  className="p-1 rounded-full text-[#9395a0] hover:text-[#f3f2ee] hover:bg-[#f3f2ee]/10 transition cursor-pointer"
-                  title="Clear search"
+              <p className="text-sm sm:text-base text-[#d8d7d0]/85 max-w-xl mx-auto lg:mx-0 leading-relaxed">
+                A tactile, zero-upload creative studio for PDF engineering, forensic verification,
+                camera scanning, WASM OCR, and lossless media transformations.
+              </p>
+
+              {/* Editorial Magnetic Pill CTAs */}
+              <div className="flex flex-wrap items-center justify-center lg:justify-start gap-3 pt-1">
+                <MagneticPill
+                  variant="alabaster"
+                  onClick={() => scrollTo('#catalog', -82)}
+                  className="px-7 py-3"
                 >
-                  <X className="w-4 h-4" />
-                </button>
-              ) : (
-                <div className="flex items-center gap-1.5 shrink-0">
-                  <kbd className="font-mono-studio text-[10px] bg-[#f3f2ee]/[0.07] text-[#d8d7d0] px-2 py-0.5 rounded-[100px] border border-[#f3f2ee]/15">
-                    ⌘K
-                  </kbd>
-                  <kbd className="font-mono-studio text-[10px] bg-[#f3f2ee]/[0.07] text-[#d8d7d0] px-2 py-0.5 rounded-[100px] border border-[#f3f2ee]/15">
-                    /
-                  </kbd>
+                  <span>Explore {TOOLS.length} Tools</span>
+                  <ArrowDown className="w-4 h-4" />
+                </MagneticPill>
+
+                <MagneticPill
+                  variant="glass"
+                  href="/tools/fraud-detector"
+                  className="px-6 py-3"
+                >
+                  <ShieldAlert className="w-4 h-4 text-[#7dd3fc]" />
+                  <span>Forensic Tamper Lab</span>
+                  <ArrowUpRight className="w-4 h-4" />
+                </MagneticPill>
+              </div>
+
+              {/* Interactive Command Search Bar */}
+              <div className="max-w-xl mx-auto lg:mx-0 relative pt-1">
+                <div className="flex items-center studio-glass-strong hover:border-[#f3f2ee]/35 focus-within:border-[#7dd3fc]/70 rounded-[100px] px-5 py-3.5 transition-all duration-300">
+                  <Search className="w-4 h-4 text-[#7dd3fc] mr-3 shrink-0" />
+                  <input
+                    ref={searchInputRef}
+                    type="text"
+                    value={searchQuery}
+                    onFocus={() => setIsSearchFocused(true)}
+                    onBlur={() => setTimeout(() => setIsSearchFocused(false), 200)}
+                    onChange={(e) => {
+                      setSearchQuery(e.target.value);
+                      setIsSearchFocused(true);
+                    }}
+                    placeholder={`Search ${TOOLS.length} tools (compress pdf, ocr, reorder, qr)...`}
+                    className="w-full bg-transparent text-sm text-[#f3f2ee] placeholder-[#9395a0] focus:outline-none"
+                  />
+
+                  {searchQuery ? (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSearchQuery('');
+                        setIsSearchFocused(false);
+                      }}
+                      className="p-1 rounded-full text-[#9395a0] hover:text-[#f3f2ee] hover:bg-[#f3f2ee]/10 transition cursor-pointer"
+                      title="Clear search"
+                    >
+                      <X className="w-4 h-4" />
+                    </button>
+                  ) : (
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <kbd className="font-mono-studio text-[10px] bg-[#f3f2ee]/[0.07] text-[#d8d7d0] px-2 py-0.5 rounded-[100px] border border-[#f3f2ee]/15">
+                        ⌘K
+                      </kbd>
+                      <kbd className="font-mono-studio text-[10px] bg-[#f3f2ee]/[0.07] text-[#d8d7d0] px-2 py-0.5 rounded-[100px] border border-[#f3f2ee]/15">
+                        /
+                      </kbd>
+                    </div>
+                  )}
                 </div>
-              )}
+
+                {/* Instant Live Search Auto-complete Flyout */}
+                {isSearchFocused && searchQuery.trim() && (
+                  <div className="absolute left-0 right-0 top-full mt-2 studio-glass-strong rounded-3xl p-2 z-40 max-h-80 overflow-y-auto divide-y divide-[#f3f2ee]/10 text-left">
+                    <div className="px-3.5 py-2 text-[10px] font-mono-studio uppercase tracking-wider text-[#9395a0] flex items-center justify-between">
+                      <span>Quick Matches ({filteredTools.length})</span>
+                      <span className="text-emerald-400 flex items-center gap-1.5">
+                        <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />
+                        Offline Ready
+                      </span>
+                    </div>
+                    {filteredTools.slice(0, 6).map((tool) => (
+                      <Link
+                        key={tool.slug}
+                        href={`/tools/${tool.slug}`}
+                        className="flex items-center justify-between p-2.5 rounded-2xl hover:bg-[#f3f2ee]/[0.07] transition group cursor-pointer"
+                      >
+                        <div className="flex items-center gap-3 overflow-hidden">
+                          <div className="w-8 h-8 rounded-xl bg-[#f3f2ee]/[0.06] border border-[#f3f2ee]/12 flex items-center justify-center text-[#7dd3fc] shrink-0">
+                            <IconRenderer name={tool.icon} className="w-4 h-4" />
+                          </div>
+                          <div className="truncate">
+                            <div className="flex items-center gap-2">
+                              <span className="text-sm font-semibold text-[#f3f2ee] group-hover:text-[#7dd3fc] transition truncate">
+                                {tool.name}
+                              </span>
+                              <span className="font-mono-studio text-[9px] px-2 py-0.2 rounded-[100px] bg-[#f3f2ee]/[0.06] text-[#9395a0] uppercase">
+                                {tool.category}
+                              </span>
+                            </div>
+                            <p className="text-xs text-[#9395a0] truncate">{tool.description}</p>
+                          </div>
+                        </div>
+                        <ArrowUpRight className="w-4 h-4 text-[#9395a0] group-hover:text-[#f3f2ee] transition shrink-0 ml-2" />
+                      </Link>
+                    ))}
+                  </div>
+                )}
+              </div>
             </div>
 
-            {/* Instant Live Search Auto-complete Flyout */}
-            {isSearchFocused && searchQuery.trim() && (
-              <div className="absolute left-0 right-0 top-full mt-2 studio-glass-strong rounded-3xl p-2 z-40 max-h-80 overflow-y-auto divide-y divide-[#f3f2ee]/10 text-left">
-                <div className="px-3.5 py-2 text-[10px] font-mono-studio uppercase tracking-wider text-[#9395a0] flex items-center justify-between">
-                  <span>Quick Matches ({filteredTools.length})</span>
-                  <span className="text-emerald-400 flex items-center gap-1.5">
-                    <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />
-                    Offline Ready
-                  </span>
-                </div>
-                {filteredTools.slice(0, 6).map((tool) => (
-                  <Link
-                    key={tool.slug}
-                    href={`/tools/${tool.slug}`}
-                    className="flex items-center justify-between p-2.5 rounded-2xl hover:bg-[#f3f2ee]/[0.07] transition group cursor-pointer"
-                  >
-                    <div className="flex items-center gap-3 overflow-hidden">
-                      <div className="w-8 h-8 rounded-xl bg-[#f3f2ee]/[0.06] border border-[#f3f2ee]/12 flex items-center justify-center text-[#7dd3fc] shrink-0">
-                        <IconRenderer name={tool.icon} className="w-4 h-4" />
-                      </div>
-                      <div className="truncate">
-                        <div className="flex items-center gap-2">
-                          <span className="text-sm font-semibold text-[#f3f2ee] group-hover:text-[#7dd3fc] transition truncate">
-                            {tool.name}
-                          </span>
-                          <span className="font-mono-studio text-[9px] px-2 py-0.2 rounded-[100px] bg-[#f3f2ee]/[0.06] text-[#9395a0] uppercase">
-                            {tool.category}
-                          </span>
-                        </div>
-                        <p className="text-xs text-[#9395a0] truncate">{tool.description}</p>
-                      </div>
-                    </div>
-                    <ArrowUpRight className="w-4 h-4 text-[#9395a0] group-hover:text-[#f3f2ee] transition shrink-0 ml-2" />
-                  </Link>
-                ))}
-              </div>
-            )}
+            {/* RIGHT 5 COLS: Active Live Drop Dock */}
+            <div className="lg:col-span-5 w-full">
+              <HeroLiveDropzoneCard variant="dock" />
+            </div>
           </div>
         </div>
 
@@ -439,10 +444,6 @@ export default function HomePage() {
       </section>
 
       <main className="flex-1 w-full space-y-16 py-14 relative z-10">
-        {/* INSTANT SMART FILE DROP ROUTER */}
-        <section id="drop-router" className="w-full">
-          <HeroLiveDropzoneCard />
-        </section>
         {/* DEDICATED LIVE SEARCH RESULTS */}
         {searchQuery.trim() ? (
           <section className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 space-y-6 animate-in fade-in duration-200">
@@ -507,130 +508,21 @@ export default function HomePage() {
           </section>
         ) : (
           <>
-            {/* 01 // 3D INTERACTIVE SHOWCASE STAGE */}
+            {/* 01 // INTERACTIVE STUDIO BENTO SHOWCASE */}
             <section className="space-y-6">
               <CrosshairDivider
                 index="01 //"
-                label="Spatial Studio Modules"
-                meta="DAMPED PARALLAX • DIRECT WASM"
-              />
-              <ScrollReveal3D className="hidden md:block">
-                <Hero3DStage />
-              </ScrollReveal3D>
-            </section>
-
-            {/* 02 // FEATURED FORENSIC SPOTLIGHT */}
-            <section className="space-y-6">
-              <CrosshairDivider
-                index="02 //"
-                label="Forensic Verification Lab"
-                meta="REVISION TRAIL • METADATA • ELA HEATMAP"
+                label="Interactive Studio Engines"
+                meta="LIVE DEMOS • DRAG & INSPECT"
               />
               <ScrollReveal3D>
-                <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 perspective-1200">
-                  <div className="relative overflow-hidden rounded-3xl studio-glass-strong spatial-card-lift p-6 sm:p-10 group">
-                    <CrosshairCorners tone="bright" />
-
-                    <div className="relative z-10 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-8">
-                      <div className="space-y-4 max-w-2xl">
-                        <div className="inline-flex items-center gap-2 px-3.5 py-1 rounded-[100px] bg-[#f3f2ee]/[0.06] border border-[#f3f2ee]/15 text-[#7dd3fc] text-[10px] font-mono-studio uppercase tracking-widest">
-                          <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-ping" />
-                          <ShieldAlert className="w-3.5 h-3.5" />
-                          <span>Client-Side Forensic Scanner</span>
-                        </div>
-
-                        <MaskedHeading
-                          as="h2"
-                          className="font-bold text-[#f3f2ee] leading-[1.02]"
-                          lineClassName="text-[clamp(1.65rem,3.4vw,2.75rem)] tracking-[-0.03em]"
-                          lines={[
-                            <span key="f1">Detect Edited PDFs &amp;</span>,
-                            <span key="f2" className="gradient-text">
-                              Tampered Documents Instantly.
-                            </span>,
-                          ]}
-                        />
-
-                        <p className="text-sm sm:text-base text-[#9395a0] leading-relaxed">
-                          Inspect bank statements, certificates, invoices, or ID photos for silent revisions,
-                          editor signatures, whiteout overlays, and pixel splicing — with 0 KB leaving your device.
-                        </p>
-
-                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-1">
-                          {[
-                            { icon: History, title: 'PDF Revision Trail', sub: 'multi-save %%EOF check', color: 'text-[#7dd3fc]' },
-                            { icon: FileCode, title: 'Metadata Audit', sub: 'Photoshop / Canva mismatch', color: 'text-rose-300' },
-                            { icon: Type, title: 'Font & Whiteout', sub: 'hidden overlay detection', color: 'text-amber-200' },
-                            { icon: Activity, title: 'ELA Pixel Heatmap', sub: 'visual splice detector', color: 'text-emerald-300' },
-                          ].map((cap) => {
-                            const Icon = cap.icon;
-                            return (
-                              <div
-                                key={cap.title}
-                                className="flex items-center gap-2.5 px-3.5 py-2.5 rounded-2xl bg-[#060609]/65 border border-[#f3f2ee]/10 text-xs"
-                              >
-                                <Icon className={`w-4 h-4 ${cap.color} shrink-0`} />
-                                <div>
-                                  <span className="font-semibold text-[#f3f2ee]">{cap.title}</span>
-                                  <span className="text-[11px] text-[#9395a0] block sm:inline sm:ml-1.5">
-                                    ({cap.sub})
-                                  </span>
-                                </div>
-                              </div>
-                            );
-                          })}
-                        </div>
-                      </div>
-
-                      <div className="flex flex-col items-stretch lg:items-end justify-center gap-4 shrink-0 w-full lg:w-72">
-                        {/* Live Forensic Scanner HUD Mini-Simulation */}
-                        <div className="relative rounded-2xl bg-[#060609]/85 border border-[#f3f2ee]/12 p-4 overflow-hidden w-full">
-                          <div
-                            aria-hidden="true"
-                            className="pointer-events-none absolute left-2 right-2 top-0 h-[2px] bg-gradient-to-r from-transparent via-[#7dd3fc] to-transparent shadow-[0_0_12px_rgba(125,211,252,0.85)] animate-scan-beam"
-                          />
-                          <div className="flex items-center justify-between text-[10px] font-mono-studio text-[#9395a0] mb-3">
-                            <span className="flex items-center gap-1.5 text-[#7dd3fc]">
-                              <span className="w-1.5 h-1.5 rounded-full bg-[#7dd3fc] animate-pulse" />
-                              LIVE ELA TRACE
-                            </span>
-                            <span>0.00% SPLICE</span>
-                          </div>
-                          <div className="space-y-2">
-                            <div className="h-2 rounded-full bg-[#f3f2ee]/10 w-5/6" />
-                            <div className="h-2 rounded-full bg-[#f3f2ee]/10 w-full" />
-                            <div className="h-2 rounded-full bg-emerald-400/20 border border-emerald-400/30 w-2/3" />
-                          </div>
-                          <div className="mt-3 pt-2.5 border-t border-[#f3f2ee]/10 flex items-center justify-between font-mono-studio text-[9px] text-[#d8d7d0]">
-                            <span className="text-emerald-300">%%EOF: VERIFIED</span>
-                            <span className="text-[#9395a0]">0 KB UPLOADED</span>
-                          </div>
-                        </div>
-
-                        <MagneticPill
-                          variant="alabaster"
-                          href="/tools/fraud-detector"
-                          className="px-7 py-3.5 w-full justify-center"
-                        >
-                          <ShieldAlert className="w-4 h-4" />
-                          <span>Launch Forensic Lab</span>
-                          <ArrowUpRight className="w-4 h-4" />
-                        </MagneticPill>
-
-                        <div className="inline-flex items-center justify-center lg:justify-end gap-2 px-3.5 py-1.5 rounded-[100px] bg-emerald-500/10 border border-emerald-400/20 text-emerald-300 text-[11px] font-mono-studio">
-                          <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
-                          <span>ZERO CLOUD UPLOADS</span>
-                        </div>
-                      </div>
-                    </div>
-                  </div>
-                </div>
+                <KineticBentoShowcase />
               </ScrollReveal3D>
             </section>
 
             {/* PINNED / FAVORITES SECTION */}
             {favoriteTools.length > 0 && (
-              <section className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 space-y-4 animate-in fade-in duration-300">
+              <section id="pinned-tools" className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 space-y-4 animate-in fade-in duration-300">
                 <div className="flex items-center justify-between border-b border-[#f3f2ee]/12 pb-3">
                   <div className="flex items-center gap-2.5">
                     <div className="w-8 h-8 rounded-full bg-amber-400/10 border border-amber-300/25 text-amber-300 flex items-center justify-center">
@@ -658,10 +550,11 @@ export default function HomePage() {
                 </div>
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-                  {favoriteTools.map((tool) => (
+                  {favoriteTools.map((tool, idx) => (
                     <InteractiveToolCard
                       key={tool.slug}
                       tool={tool}
+                      index={idx}
                       isFavorite={true}
                       onToggleFavorite={toggleFavorite}
                     />
@@ -670,10 +563,10 @@ export default function HomePage() {
               </section>
             )}
 
-            {/* 03 // POPULAR WORKSPACES */}
+            {/* 02 // POPULAR WORKSPACES */}
             <section className="space-y-6">
               <CrosshairDivider
-                index="03 //"
+                index="02 //"
                 label="Signature Workspaces"
                 meta="MOST USED • ZERO LATENCY"
               />
@@ -707,34 +600,25 @@ export default function HomePage() {
               </ScrollReveal3D>
             </section>
 
-            {/* 04 // SPATIAL TOOL DIRECTORY */}
+            {/* 03 // STICKY-RAIL PRO COMMAND DIRECTORY */}
             <section id="catalog" className="space-y-6 pt-2">
               <CrosshairDivider
-                index="04 //"
+                index="03 //"
                 label={`Complete Directory (${TOOLS.length} Tools)`}
                 meta="PDF • IMAGE • OFFICE • OCR • SECURITY"
               />
 
-              <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 space-y-7">
-                <div className="sticky top-20 z-30 studio-glass-strong py-3 px-4 sm:px-5 rounded-[100px] flex flex-col md:flex-row md:items-center md:justify-between gap-3">
-                  <div className="flex items-center gap-2.5 pl-1">
-                    <h2 className="font-display text-base sm:text-lg font-bold text-[#f3f2ee] tracking-tight flex items-center gap-2">
-                      <span>Tool Directory</span>
-                      <span className="font-mono-studio text-xs text-[#9395a0] font-normal">
-                        ({filteredTools.length})
-                      </span>
-                    </h2>
-                  </div>
-
-                  {/* Pill Category Filter Bar */}
-                  <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5 scrollbar-none">
+              <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 space-y-6">
+                {/* Mobile / Tablet Sticky Pill Filter Bar */}
+                <div className="lg:hidden sticky top-18 z-30 studio-glass-strong py-3 px-4 rounded-[100px] flex items-center justify-between gap-3">
+                  <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5 scrollbar-none w-full">
                     <button
                       type="button"
                       onClick={() => setSelectedCategory('all')}
                       className={`px-4 py-1.5 rounded-[100px] text-xs font-semibold transition-all duration-250 shrink-0 cursor-pointer ${
                         selectedCategory === 'all'
                           ? 'bg-[#f3f2ee] text-[#060609]'
-                          : 'bg-[#f3f2ee]/[0.05] border border-[#f3f2ee]/10 text-[#d8d7d0] hover:text-[#f3f2ee] hover:border-[#f3f2ee]/30'
+                          : 'bg-[#f3f2ee]/[0.05] border border-[#f3f2ee]/10 text-[#d8d7d0] hover:text-[#f3f2ee]'
                       }`}
                     >
                       All ({categoryCounts.all})
@@ -751,7 +635,7 @@ export default function HomePage() {
                           className={`px-4 py-1.5 rounded-[100px] text-xs font-semibold transition-all duration-250 shrink-0 flex items-center gap-1.5 cursor-pointer ${
                             selectedCategory === cat.id
                               ? 'bg-[#f3f2ee] text-[#060609]'
-                              : 'bg-[#f3f2ee]/[0.05] border border-[#f3f2ee]/10 text-[#d8d7d0] hover:text-[#f3f2ee] hover:border-[#f3f2ee]/30'
+                              : 'bg-[#f3f2ee]/[0.05] border border-[#f3f2ee]/10 text-[#d8d7d0] hover:text-[#f3f2ee]'
                           }`}
                         >
                           <IconRenderer name={cat.icon} className="w-3.5 h-3.5" />
@@ -765,25 +649,149 @@ export default function HomePage() {
                   </div>
                 </div>
 
-                {/* 3D Spatial Module Sections & Cards Grid */}
-                {selectedCategory === 'all' ? (
-                  <div className="space-y-16">
-                    {groupedModuleTools.map((group) => (
-                      <section
-                        key={group.category}
-                        id={`module-${group.category}`}
-                        data-spatial-section={group.category}
-                        className="space-y-6 scroll-mt-36"
-                      >
-                        <ScrollReveal3D>
-                          <ModuleSectionHeader
-                            category={group.category}
-                            toolCount={group.tools.length}
-                          />
-                        </ScrollReveal3D>
+                {/* Desktop Sticky Rail + Tool Grid */}
+                <div className="lg:grid lg:grid-cols-[260px_1fr] lg:gap-8 items-start">
+                  {/* Sticky Left Command Rail */}
+                  <aside className="hidden lg:flex flex-col gap-4 sticky top-22">
+                    <div className="bento-cell rounded-3xl p-4 space-y-3">
+                      <div className="flex items-center justify-between px-1 pb-2 border-b border-[#f3f2ee]/10">
+                        <span className="font-display text-sm font-bold text-[#f3f2ee]">
+                          Tool Directory
+                        </span>
+                        <span className="font-mono-studio text-[10px] text-[#7dd3fc]">
+                          {filteredTools.length}/{TOOLS.length}
+                        </span>
+                      </div>
 
-                        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">
-                          {group.tools.map((tool, idx) => (
+                      <div className="space-y-1">
+                        <button
+                          type="button"
+                          onClick={() => setSelectedCategory('all')}
+                          className={`w-full px-3.5 py-2.5 rounded-2xl text-xs font-semibold flex items-center justify-between transition-all cursor-pointer ${
+                            selectedCategory === 'all'
+                              ? 'bg-[#f3f2ee] text-[#060609]'
+                              : 'text-[#d8d7d0] hover:bg-[#f3f2ee]/[0.06] hover:text-[#f3f2ee]'
+                          }`}
+                        >
+                          <span className="flex items-center gap-2">
+                            <Layers className="w-3.5 h-3.5" />
+                            <span>All Modules</span>
+                          </span>
+                          <span className="font-mono-studio text-[10px] opacity-75">
+                            {categoryCounts.all}
+                          </span>
+                        </button>
+
+                        {MODULE_ORDER.map((catId) => {
+                          const cat = CATEGORIES.find((c) => c.id === catId);
+                          if (!cat) return null;
+                          const isSelected = selectedCategory === cat.id;
+                          return (
+                            <button
+                              type="button"
+                              key={cat.id}
+                              onClick={() => setSelectedCategory(cat.id)}
+                              className={`w-full px-3.5 py-2.5 rounded-2xl text-xs font-semibold flex items-center justify-between transition-all cursor-pointer ${
+                                isSelected
+                                  ? 'bg-[#f3f2ee] text-[#060609]'
+                                  : 'text-[#d8d7d0] hover:bg-[#f3f2ee]/[0.06] hover:text-[#f3f2ee]'
+                              }`}
+                            >
+                              <span className="flex items-center gap-2">
+                                <IconRenderer name={cat.icon} className="w-3.5 h-3.5" />
+                                <span>{MODULE_LABELS[cat.id]}</span>
+                              </span>
+                              <span className="font-mono-studio text-[10px] opacity-75">
+                                {categoryCounts[cat.id]}
+                              </span>
+                            </button>
+                          );
+                        })}
+                      </div>
+
+                      {favoriteTools.length > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => scrollTo('#pinned-tools', -90)}
+                          className="w-full px-3.5 py-2 rounded-2xl bg-amber-400/10 border border-amber-300/25 text-amber-200 text-xs font-semibold flex items-center justify-between hover:bg-amber-400/15 transition cursor-pointer"
+                        >
+                          <span className="flex items-center gap-2">
+                            <Star className="w-3.5 h-3.5 fill-amber-300" />
+                            <span>Pinned Tools</span>
+                          </span>
+                          <span className="font-mono-studio text-[10px]">{favoriteTools.length}</span>
+                        </button>
+                      )}
+                    </div>
+
+                    {/* Local RAM Telemetry Panel */}
+                    <div className="bento-cell rounded-3xl p-4 space-y-2.5 text-[11px] font-mono-studio">
+                      <div className="flex items-center justify-between text-emerald-300">
+                        <span className="flex items-center gap-1.5">
+                          <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
+                          LOCAL RAM
+                        </span>
+                        <span>0 KB NET</span>
+                      </div>
+                      <p className="text-[#9395a0] leading-relaxed font-sans text-[11px]">
+                        Every tool executes inside browser WebAssembly &amp; WebCrypto with zero server uploads.
+                      </p>
+                      <button
+                        type="button"
+                        onClick={() => setIsQuickFindOpen(true)}
+                        className="w-full px-3 py-2 rounded-xl bg-[#f3f2ee]/[0.05] hover:bg-[#f3f2ee]/[0.1] border border-[#f3f2ee]/12 text-[#d8d7d0] flex items-center justify-between transition cursor-pointer"
+                      >
+                        <span>Quick Find</span>
+                        <kbd className="text-[10px] text-[#7dd3fc]">⌘K</kbd>
+                      </button>
+                    </div>
+                  </aside>
+
+                  {/* Right Stage: 3D Spatial Module Sections & Cards Grid */}
+                  <div>
+                    {selectedCategory === 'all' ? (
+                      <div className="space-y-16">
+                        {groupedModuleTools.map((group) => (
+                          <section
+                            key={group.category}
+                            id={`module-${group.category}`}
+                            data-spatial-section={group.category}
+                            className="space-y-6 scroll-mt-36"
+                          >
+                            <ScrollReveal3D>
+                              <ModuleSectionHeader
+                                category={group.category}
+                                toolCount={group.tools.length}
+                              />
+                            </ScrollReveal3D>
+
+                            <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-4">
+                              {group.tools.map((tool, idx) => (
+                                <InteractiveToolCard
+                                  key={tool.slug}
+                                  tool={tool}
+                                  index={idx}
+                                  isFavorite={favorites.includes(tool.slug)}
+                                  onToggleFavorite={toggleFavorite}
+                                />
+                              ))}
+                            </div>
+                          </section>
+                        ))}
+                      </div>
+                    ) : (
+                      <section
+                        key={selectedCategory}
+                        id={`module-${selectedCategory}`}
+                        data-spatial-section={selectedCategory}
+                        className="space-y-6"
+                      >
+                        <ModuleSectionHeader
+                          category={selectedCategory}
+                          toolCount={filteredTools.length}
+                        />
+                        <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-4">
+                          {filteredTools.map((tool, idx) => (
                             <InteractiveToolCard
                               key={tool.slug}
                               tool={tool}
@@ -794,32 +802,9 @@ export default function HomePage() {
                           ))}
                         </div>
                       </section>
-                    ))}
+                    )}
                   </div>
-                ) : (
-                  <section
-                    key={selectedCategory}
-                    id={`module-${selectedCategory}`}
-                    data-spatial-section={selectedCategory}
-                    className="space-y-6"
-                  >
-                    <ModuleSectionHeader
-                      category={selectedCategory}
-                      toolCount={filteredTools.length}
-                    />
-                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">
-                      {filteredTools.map((tool, idx) => (
-                        <InteractiveToolCard
-                          key={tool.slug}
-                          tool={tool}
-                          index={idx}
-                          isFavorite={favorites.includes(tool.slug)}
-                          onToggleFavorite={toggleFavorite}
-                        />
-                      ))}
-                    </div>
-                  </section>
-                )}
+                </div>
               </div>
             </section>
           </>
