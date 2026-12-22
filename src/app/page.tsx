@@ -277,16 +277,16 @@ export default function HomePage() {
             {/* LEFT 7 COLS: Editorial Typography, CTAs & Command Search */}
             <div className="lg:col-span-7 text-center lg:text-left space-y-6">
               {/* Live Studio Telemetry Pill */}
-              <div className="inline-flex items-center gap-2.5 px-4 py-1.5 rounded-[100px] studio-glass text-[11px] font-mono-studio uppercase tracking-[0.18em] text-[#d8d7d0]">
-                <span className="flex items-end gap-[2.5px] h-3" aria-hidden="true">
+              <div className="inline-flex items-center gap-2 px-3 sm:px-4 py-1.5 rounded-[100px] studio-glass text-[10px] sm:text-[11px] font-mono-studio uppercase tracking-[0.1em] sm:tracking-[0.18em] text-[#d8d7d0] max-w-full">
+                <span className="flex items-end gap-[2.5px] h-3 shrink-0" aria-hidden="true">
                   <span className="w-[2px] h-full rounded-full bg-[#7dd3fc] animate-eq-bar" style={{ animationDelay: '0ms' }} />
                   <span className="w-[2px] h-full rounded-full bg-emerald-400 animate-eq-bar" style={{ animationDelay: '180ms' }} />
                   <span className="w-[2px] h-full rounded-full bg-[#a5b4fc] animate-eq-bar" style={{ animationDelay: '360ms' }} />
                   <span className="w-[2px] h-full rounded-full bg-[#7dd3fc] animate-eq-bar" style={{ animationDelay: '520ms' }} />
                 </span>
-                <span>{TOOLS.length} WASM Engines Online</span>
+                <span className="whitespace-nowrap">{TOOLS.length} WASM Engines</span>
                 <span className="text-[#9395a0]">•</span>
-                <span className="text-emerald-300">Zero Uploads</span>
+                <span className="text-emerald-300 whitespace-nowrap">Zero Uploads</span>
               </div>
 
               <MaskedHeading

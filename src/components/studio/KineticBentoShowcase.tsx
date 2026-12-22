@@ -122,7 +122,7 @@ export const KineticBentoShowcase: React.FC = () => {
             onPointerMove={handlePointerMove}
             onPointerUp={handlePointerUp}
             onPointerCancel={handlePointerUp}
-            className="relative z-10 h-56 sm:h-64 rounded-2xl border border-[#f3f2ee]/14 bg-[#050609] overflow-hidden select-none cursor-ew-resize touch-none"
+            className="bento-dark-canvas relative z-10 h-56 sm:h-64 rounded-2xl border border-[#f3f2ee]/14 bg-[#050609] overflow-hidden select-none cursor-ew-resize touch-none"
           >
             {/* Right Layer: Forged Output */}
             <div className="absolute inset-0 p-5 sm:p-6 flex flex-col justify-between bg-gradient-to-br from-[#08131a] via-[#070b12] to-[#060609]">

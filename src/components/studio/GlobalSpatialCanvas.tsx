@@ -674,23 +674,23 @@ const SilkWaveRig: React.FC<{ worldRef: React.MutableRefObject<SpatialWorldState
       forgeGroupRef.current.rotation.y = s.wavePhase * 0.45 + s.ndcX * 0.35;
       forgeGroupRef.current.rotation.x = Math.sin(s.wavePhase * 0.35) * 0.25 - s.ndcY * 0.25;
 
-      const darkFactor = w.isDark ? 1.0 : 0.45;
+      const darkFactor = w.isDark ? 1.0 : 0.35;
       if (forgeInnerRef.current) {
         const mat = forgeInnerRef.current.material as THREE.MeshBasicMaterial;
         mat.color.copy(primaryColor);
-        mat.opacity = 0.075 * scrollFade * (1 - s.workspaceMix * 0.65) * darkFactor;
+        mat.opacity = 0.05 * scrollFade * (1 - s.workspaceMix * 0.65) * darkFactor;
       }
       if (forgeWireRef.current) {
         const mat = forgeWireRef.current.material as THREE.MeshBasicMaterial;
         mat.color.copy(secondaryColor);
-        mat.opacity = (0.18 + s.drag * 0.14) * scrollFade * (1 - s.workspaceMix * 0.6) * darkFactor;
+        mat.opacity = (0.12 + s.drag * 0.12) * scrollFade * (1 - s.workspaceMix * 0.6) * darkFactor;
         forgeWireRef.current.rotation.y = -s.wavePhase * 0.32;
         forgeWireRef.current.rotation.z = s.wavePhase * 0.2;
       }
       if (forgeRingRef.current) {
         const mat = forgeRingRef.current.material as THREE.MeshBasicMaterial;
         mat.color.copy(primaryColor);
-        mat.opacity = 0.24 * scrollFade * (1 - s.workspaceMix * 0.65) * darkFactor;
+        mat.opacity = 0.16 * scrollFade * (1 - s.workspaceMix * 0.65) * darkFactor;
         forgeRingRef.current.rotation.z = s.wavePhase * 0.5;
       }
     }

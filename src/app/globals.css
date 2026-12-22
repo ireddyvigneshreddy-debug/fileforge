@@ -565,6 +565,46 @@ html:not(.dark) .text-\[\#9395a0\] {
   color: #4b4e5a !important;
 }
 
+html:not(.dark) .text-emerald-300,
+html:not(.dark) .text-emerald-200 {
+  color: #047857 !important;
+}
+
+html:not(.dark) .text-rose-300,
+html:not(.dark) .text-rose-200 {
+  color: #be123c !important;
+}
+
+html:not(.dark) .text-amber-200,
+html:not(.dark) .text-amber-300 {
+  color: #b45309 !important;
+}
+
+html:not(.dark) .text-\[\#7dd3fc\] {
+  color: #0369a1 !important;
+}
+
+html:not(.dark) .text-\[\#a5b4fc\] {
+  color: #4338ca !important;
+}
+
+html:not(.dark) .bento-dark-canvas,
+html:not(.dark) .bento-dark-canvas * {
+  color: #f3f2ee;
+}
+html:not(.dark) .bento-dark-canvas .text-emerald-300 {
+  color: #6ee7b7 !important;
+}
+html:not(.dark) .bento-dark-canvas .text-rose-300 {
+  color: #fda4af !important;
+}
+html:not(.dark) .bento-dark-canvas .text-\[\#7dd3fc\] {
+  color: #7dd3fc !important;
+}
+html:not(.dark) .bento-dark-canvas .text-\[\#9395a0\] {
+  color: #9395a0 !important;
+}
+
 html:not(.dark) .gradient-text {
   background: linear-gradient(125deg, #09090d 0%, #3730a3 55%, #0284c7 100%);
   -webkit-background-clip: text;
