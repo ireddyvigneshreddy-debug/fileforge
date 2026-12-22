@@ -1,5 +1,5 @@
 // FileForge Pro Service Worker - Offline-First PWA Cache
-const CACHE_NAME = 'fileforge-v17';
+const CACHE_NAME = 'fileforge-v18';
 
 const STATIC_PRECACHE = [
   '/',

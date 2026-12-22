@@ -233,19 +233,13 @@ export const DualPaneWorkspace: React.FC<DualPaneWorkspaceProps> = ({
               <Link
                 key={tool.slug}
                 href={`/tools/${tool.slug}`}
-                className={`relative p-2.5 rounded-2xl flex items-center justify-between text-xs transition group ${
+                className={`p-2.5 rounded-2xl flex items-center justify-between text-xs transition group ${
                   isActive
-                    ? 'studio-pill-active bg-[#f3f2ee] text-[#060609] font-semibold shadow-[0_8px_24px_-10px_rgba(125,211,252,0.5)]'
+                    ? 'bg-[#f3f2ee] text-[#060609] font-semibold'
                     : 'text-[#d8d7d0] hover:bg-[#f3f2ee]/[0.06] hover:text-[#f3f2ee]'
                 }`}
               >
-                {isActive && (
-                  <span
-                    aria-hidden="true"
-                    className="absolute left-1 top-2 bottom-2 w-[3px] rounded-full bg-[#7dd3fc]"
-                  />
-                )}
-                <div className={`flex items-center gap-2.5 truncate ${isActive ? 'pl-1.5' : ''}`}>
+                <div className="flex items-center gap-2.5 truncate">
                   <span
                     className={`w-1.5 h-1.5 rounded-full shrink-0 ${
                       isActive
@@ -294,7 +288,7 @@ export const DualPaneWorkspace: React.FC<DualPaneWorkspaceProps> = ({
       {/* 2. DISTRACTION-FREE WORKSPACE STAGE */}
       <main className="flex-1 flex flex-col p-4 sm:p-6 lg:p-8 max-w-6xl mx-auto w-full space-y-6 pb-20 md:pb-10 relative z-10">
         {/* Privacy & Telemetry Pill Bar */}
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 px-4 py-3 rounded-2xl bento-cell text-xs text-[#d8d7d0]">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 px-4 py-3 rounded-2xl studio-glass text-xs text-[#d8d7d0]">
           <div className="flex items-center gap-2.5">
             <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
             <span className="font-semibold text-[#f3f2ee]">100% Client-Side WASM Engine</span>
@@ -313,13 +307,13 @@ export const DualPaneWorkspace: React.FC<DualPaneWorkspaceProps> = ({
         </div>
 
         {/* Pill Mode Switcher */}
-        <div className="flex items-center gap-1.5 overflow-x-auto p-1.5 rounded-[100px] bento-cell text-xs scrollbar-none">
+        <div className="flex items-center gap-1.5 overflow-x-auto p-1.5 rounded-[100px] studio-glass text-xs scrollbar-none">
           <button
             type="button"
             onClick={() => setActiveTab('tools')}
             className={`px-4 py-2 rounded-[100px] font-semibold transition flex items-center gap-2 shrink-0 cursor-pointer ${
               activeTab === 'tools'
-                ? 'studio-pill-active bg-[#f3f2ee] text-[#060609]'
+                ? 'bg-[#f3f2ee] text-[#060609]'
                 : 'text-[#9395a0] hover:text-[#f3f2ee] hover:bg-[#f3f2ee]/[0.06]'
             }`}
           >
@@ -333,7 +327,7 @@ export const DualPaneWorkspace: React.FC<DualPaneWorkspaceProps> = ({
             onClick={() => setActiveTab('pipeline')}
             className={`px-4 py-2 rounded-[100px] font-semibold transition flex items-center gap-2 shrink-0 cursor-pointer ${
               activeTab === 'pipeline'
-                ? 'studio-pill-active bg-[#f3f2ee] text-[#060609]'
+                ? 'bg-[#f3f2ee] text-[#060609]'
                 : 'text-[#9395a0] hover:text-[#f3f2ee] hover:bg-[#f3f2ee]/[0.06]'
             }`}
           >
@@ -346,7 +340,7 @@ export const DualPaneWorkspace: React.FC<DualPaneWorkspaceProps> = ({
             onClick={() => setActiveTab('ocr')}
             className={`px-4 py-2 rounded-[100px] font-semibold transition flex items-center gap-2 shrink-0 cursor-pointer ${
               activeTab === 'ocr'
-                ? 'studio-pill-active bg-[#f3f2ee] text-[#060609]'
+                ? 'bg-[#f3f2ee] text-[#060609]'
                 : 'text-[#9395a0] hover:text-[#f3f2ee] hover:bg-[#f3f2ee]/[0.06]'
             }`}
           >

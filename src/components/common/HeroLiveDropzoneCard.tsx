@@ -24,14 +24,7 @@ interface RecommendedTool {
   color: string;
 }
 
-interface HeroLiveDropzoneCardProps {
-  variant?: 'standalone' | 'dock';
-}
-
-export const HeroLiveDropzoneCard: React.FC<HeroLiveDropzoneCardProps> = ({
-  variant = 'standalone',
-}) => {
-  const isDock = variant === 'dock';
+export const HeroLiveDropzoneCard: React.FC = () => {
   const [file, setFile] = useState<File | null>(null);
   const [isDragOver, setIsDragOver] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -300,10 +293,7 @@ export const HeroLiveDropzoneCard: React.FC<HeroLiveDropzoneCardProps> = ({
   }, [file]);
 
   return (
-    <div
-      className={isDock ? 'w-full' : 'max-w-3xl mx-auto px-4'}
-      style={{ perspective: '1400px' }}
-    >
+    <div className="max-w-3xl mx-auto px-4" style={{ perspective: '1400px' }}>
       {!file ? (
         <div
           ref={cardRef}
@@ -322,9 +312,7 @@ export const HeroLiveDropzoneCard: React.FC<HeroLiveDropzoneCardProps> = ({
           onMouseMove={handleMouseMove}
           onMouseLeave={handleMouseLeave}
           onClick={() => fileInputRef.current?.click()}
-          className={`relative ${
-            isDock ? 'p-5 sm:p-6 bento-cell' : 'p-6 sm:p-8 studio-glass'
-          } rounded-3xl border border-dashed transition-colors duration-300 cursor-pointer text-center overflow-hidden will-change-transform ${
+          className={`relative p-6 sm:p-8 rounded-3xl border border-dashed transition-colors duration-300 cursor-pointer text-center overflow-hidden studio-glass will-change-transform ${
             isDragOver
               ? 'border-[#7dd3fc] bg-[#7dd3fc]/10 shadow-[0_24px_60px_-15px_rgba(125,211,252,0.3)]'
               : 'border-[#f3f2ee]/18 hover:border-[#f3f2ee]/40'
@@ -349,16 +337,6 @@ export const HeroLiveDropzoneCard: React.FC<HeroLiveDropzoneCardProps> = ({
             onChange={handleFileChange}
             className="hidden"
           />
-
-          {isDock && (
-            <div className="relative z-10 flex items-center justify-between text-[10px] font-mono-studio uppercase tracking-[0.16em] text-[#9395a0] pb-4 mb-3 border-b border-[#f3f2ee]/10">
-              <span className="flex items-center gap-2 text-[#f3f2ee]">
-                <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-ping" />
-                Live Drop Dock
-              </span>
-              <span className="text-emerald-300">0 KB Uploaded</span>
-            </div>
-          )}
 
           <div
             className="relative z-10 flex flex-col items-center space-y-3.5"
@@ -455,7 +433,7 @@ export const HeroLiveDropzoneCard: React.FC<HeroLiveDropzoneCardProps> = ({
               <span className="font-mono-studio text-[10px] text-[#9395a0] uppercase tracking-wider">Click to launch</span>
             </div>
 
-            <div className={`grid grid-cols-1 ${isDock ? '' : 'sm:grid-cols-2'} gap-2.5`}>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
               {recommendations.map((rec, idx) => (
                 <Link
                   key={rec.slug}
