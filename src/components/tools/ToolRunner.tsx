@@ -18,6 +18,7 @@ import { BatchPipelineStudio } from '@/components/pipeline/BatchPipelineStudio';
 import { FraudDetectorWorkspace } from '@/components/tools/FraudDetectorWorkspace';
 import { FeedbackReportBlock } from '@/components/common/FeedbackReportBlock';
 import { PDFPageReorderGrid } from '@/components/tools/PDFPageReorderGrid';
+import { CrosshairCorners } from '@/components/studio/EditorialPrimitives';
 
 import {
   Sparkles,
@@ -1485,22 +1486,23 @@ const StandardToolRunner: React.FC<ToolRunnerProps> = ({ tool }) => {
 
   return (
     <div className="max-w-4xl mx-auto space-y-8">
-      <div className="text-center space-y-2">
-        <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-blue-500/10 border border-blue-500/20 text-blue-400 text-[11px] font-semibold uppercase tracking-wider">
+      <div className="text-center space-y-2.5">
+        <div className="inline-flex items-center gap-2 px-3.5 py-1 rounded-[100px] bg-[#f3f2ee]/[0.06] border border-[#f3f2ee]/14 text-[#7dd3fc] text-[10px] font-mono-studio uppercase tracking-[0.16em]">
           <Zap className="w-3 h-3" />
           <span>{tool.category}</span>
           {tool.badge && (
-            <span className="bg-blue-600 text-white px-1.5 py-0.2 rounded-full text-[9px] ml-1">
+            <span className="bg-[#f3f2ee] text-[#060609] px-2 py-0.2 rounded-[100px] text-[9px] font-bold ml-0.5">
               {tool.badge}
             </span>
           )}
         </div>
 
-        <h1 className="text-2xl sm:text-3xl font-extrabold text-white tracking-tight">{tool.name}</h1>
-        <p className="text-xs sm:text-sm text-slate-400 max-w-lg mx-auto">{tool.description}</p>
+        <h1 className="font-display text-3xl sm:text-4xl font-bold text-[#f3f2ee] tracking-tight">{tool.name}</h1>
+        <p className="text-xs sm:text-sm text-[#9395a0] max-w-lg mx-auto">{tool.description}</p>
       </div>
 
-      <div className="glass-panel rounded-3xl p-6 sm:p-10 border border-white/10 shadow-2xl relative">
+      <div className="studio-glass-strong rounded-3xl p-6 sm:p-10 relative">
+        <CrosshairCorners />
         {status === 'processing' && (
           <ProcessingState progress={progress} message={message} onCancel={handleCancel} />
         )}
@@ -3100,9 +3102,9 @@ const StandardToolRunner: React.FC<ToolRunnerProps> = ({ tool }) => {
                     !(tool.id === 'reorder-pdf' && reorderPagePlans.length > 0) &&
                     !['text-to-pdf', 'markdown-to-pdf', 'json-to-csv', 'text-diff'].includes(tool.id)
                   }
-                  className="w-full py-3.5 rounded-xl bg-gradient-to-r from-blue-600 via-indigo-600 to-cyan-500 hover:from-blue-500 hover:via-indigo-500 hover:to-cyan-400 disabled:opacity-40 disabled:cursor-not-allowed text-white font-bold text-sm shadow-xl shadow-blue-500/25 flex items-center justify-center gap-2 transition hover:scale-[1.01] active:scale-[0.99] cursor-pointer"
+                  className="w-full py-3.5 px-6 rounded-[100px] bg-[#f3f2ee] hover:bg-[#7dd3fc] disabled:opacity-40 disabled:cursor-not-allowed text-[#060609] font-bold text-sm shadow-[0_14px_34px_-12px_rgba(125,211,252,0.45)] flex items-center justify-center gap-2 transition-all duration-250 hover:scale-[1.01] active:scale-[0.99] cursor-pointer"
                 >
-                  <Sparkles className="w-4 h-4 text-cyan-200" />
+                  <Sparkles className="w-4 h-4" />
                   <span>
                     {tool.id === 'reorder-pdf' && reorderPagePlans.length > 0
                       ? `${tool.actionLabel} (${reorderPagePlans.length} Page${reorderPagePlans.length === 1 ? '' : 's'})`

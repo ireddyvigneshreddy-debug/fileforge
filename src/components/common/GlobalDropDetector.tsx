@@ -129,15 +129,15 @@ export const GlobalDropDetector: React.FC = () => {
     <>
       {/* Animated Full-Screen Drop Overlay */}
       {isDraggingGlobal && (
-        <div className="fixed inset-0 z-50 pointer-events-none bg-slate-950/85 backdrop-blur-xl flex flex-col items-center justify-center p-6 border-4 border-dashed border-cyan-400 animate-in fade-in duration-150">
-          <div className="w-24 h-24 rounded-3xl bg-gradient-to-tr from-cyan-500 to-blue-600 flex items-center justify-center shadow-2xl shadow-cyan-500/50 animate-bounce mb-6">
-            <UploadCloud className="w-12 h-12 text-white" />
+        <div className="fixed inset-0 z-50 pointer-events-none bg-[#060609]/88 backdrop-blur-2xl flex flex-col items-center justify-center p-6 border-4 border-dashed border-[#7dd3fc] animate-in fade-in duration-150">
+          <div className="w-24 h-24 rounded-3xl bg-[#f3f2ee] text-[#060609] flex items-center justify-center shadow-[0_0_50px_rgba(125,211,252,0.45)] animate-bounce mb-6">
+            <UploadCloud className="w-12 h-12" />
           </div>
-          <h2 className="text-2xl sm:text-3xl font-black text-white text-center">
-            Drop file anywhere!
+          <h2 className="font-display text-2xl sm:text-4xl font-bold text-[#f3f2ee] text-center">
+            Drop File Anywhere
           </h2>
-          <p className="text-sm text-cyan-300 mt-2 max-w-md text-center">
-            FileForge will instantly detect the format and suggest the best private tools.
+          <p className="font-mono-studio text-xs uppercase tracking-widest text-[#7dd3fc] mt-2 max-w-md text-center">
+            Instant client-side format detection &amp; routing
           </p>
         </div>
       )}
@@ -151,7 +151,7 @@ export const GlobalDropDetector: React.FC = () => {
           onClick={() => setShowModal(false)}
         >
           <div
-            className="w-full max-w-xl bg-slate-900 border border-cyan-500/30 rounded-3xl shadow-2xl p-6 text-slate-100 relative space-y-5"
+            className="w-full max-w-xl studio-glass-strong rounded-3xl p-6 text-[#f3f2ee] relative space-y-5"
             onClick={(e) => e.stopPropagation()}
           >
             <button

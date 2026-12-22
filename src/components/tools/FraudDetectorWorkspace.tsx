@@ -29,6 +29,7 @@ import {
 } from '@/lib/fraud-detector-engine';
 import { DropZone } from '@/components/common/DropZone';
 import { consumePendingFiles } from '@/lib/pending-file-store';
+import { emitSpatialActivity } from '@/components/studio/spatial-world-types';
 
 export const FraudDetectorWorkspace: React.FC = () => {
   const [file, setFile] = useState<File | null>(null);
@@ -51,6 +52,13 @@ export const FraudDetectorWorkspace: React.FC = () => {
   const elaRequestIdRef = useRef<number>(0);
   const scanRequestIdRef = useRef<number>(0);
   const [activeElaUrl, setActiveElaUrl] = useState<string | null>(null);
+
+  useEffect(() => {
+    emitSpatialActivity({ processing: isScanning });
+    return () => {
+      if (isScanning) emitSpatialActivity({ processing: false });
+    };
+  }, [isScanning]);
 
   // Findings Filter
   const [selectedSeverity, setSelectedSeverity] = useState<'all' | 'high' | 'medium' | 'low' | 'info'>('all');

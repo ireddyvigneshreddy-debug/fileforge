@@ -226,7 +226,7 @@ export const QuickFindModal: React.FC<QuickFindModalProps> = ({ isOpen, onClose 
       <div className="fixed inset-0" onClick={onClose} />
 
       {/* Modal Container */}
-      <div className="relative w-full max-w-2xl bg-slate-900/95 border border-white/15 rounded-3xl shadow-2xl overflow-hidden z-10 flex flex-col max-h-[88vh] backdrop-blur-2xl">
+      <div className="relative w-full max-w-2xl studio-glass-strong rounded-3xl overflow-hidden z-10 flex flex-col max-h-[88vh]">
         {/* Top Search Input Bar */}
         <div className="flex items-center px-4 sm:px-5 py-3.5 sm:py-4 border-b border-white/10 gap-3 bg-slate-950/70">
           <Search className="w-5 h-5 text-cyan-400 shrink-0" />
@@ -282,7 +282,7 @@ export const QuickFindModal: React.FC<QuickFindModalProps> = ({ isOpen, onClose 
         </div>
 
         {/* Results List */}
-        <div ref={listRef} className="overflow-y-auto p-2 sm:p-3 space-y-1 divide-y divide-white/5">
+        <div ref={listRef} data-lenis-prevent className="overflow-y-auto p-2 sm:p-3 space-y-1 divide-y divide-white/5">
           <div className="px-3 py-1.5 text-[11px] font-semibold text-slate-400 uppercase tracking-wider flex items-center justify-between">
             <span>{query ? `Fuzzy Matches (${results.length})` : 'Popular & Pinned Tools'}</span>
             <span className="text-[10px] text-emerald-400 flex items-center gap-1 font-medium">

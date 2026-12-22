@@ -14,6 +14,7 @@ import {
 } from 'lucide-react';
 import { runClientSideOCR, OCRResult } from '@/lib/ocr-engine';
 import { consumePendingFiles } from '@/lib/pending-file-store';
+import { emitSpatialActivity } from '@/components/studio/spatial-world-types';
 
 const OCR_LANGUAGES = [
   { code: 'eng', label: 'English (eng)' },
@@ -38,6 +39,13 @@ export const ClientSideOCRScanner: React.FC = () => {
   const [searchFilter, setSearchFilter] = useState('');
   const fileInputRef = useRef<HTMLInputElement>(null);
   const abortRef = useRef<AbortController | null>(null);
+
+  useEffect(() => {
+    emitSpatialActivity({ processing: isProcessing });
+    return () => {
+      if (isProcessing) emitSpatialActivity({ processing: false });
+    };
+  }, [isProcessing]);
 
   const handleFilesSelect = React.useCallback(async (selectedFiles: File[], langOverride?: string, embeddedOverride?: boolean) => {
     if (!selectedFiles || selectedFiles.length === 0) return;
@@ -114,7 +122,9 @@ export const ClientSideOCRScanner: React.FC = () => {
   }, [language, preferEmbedded]);
 
   const handleFilesSelectRef = useRef(handleFilesSelect);
-  handleFilesSelectRef.current = handleFilesSelect;
+  useEffect(() => {
+    handleFilesSelectRef.current = handleFilesSelect;
+  }, [handleFilesSelect]);
 
   useEffect(() => {
     const pending = consumePendingFiles(10);

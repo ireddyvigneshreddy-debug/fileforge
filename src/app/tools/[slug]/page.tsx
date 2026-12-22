@@ -8,7 +8,7 @@ import { Footer } from '@/components/layout/Footer';
 import { ToolRunner } from '@/components/tools/ToolRunner';
 import { DualPaneWorkspace } from '@/components/workspace/DualPaneWorkspace';
 import { FeedbackReportBlock } from '@/components/common/FeedbackReportBlock';
-import { ChevronRight, ArrowRight } from 'lucide-react';
+import { ChevronRight, ArrowUpRight } from 'lucide-react';
 
 interface ToolPageProps {
   params: Promise<{ slug: string }>;
@@ -26,7 +26,7 @@ export async function generateMetadata({ params }: ToolPageProps): Promise<Metad
   if (!tool) return { title: 'Tool Not Found - FileForge' };
 
   return {
-    title: `${tool.name} — FileForge Pro`,
+    title: `${tool.name} — FileForge Studio`,
     description: tool.description,
   };
 }
@@ -42,50 +42,48 @@ export default async function ToolPage({ params }: ToolPageProps) {
   const relatedTools = TOOLS.filter((t) => t.category === tool.category && t.id !== tool.id).slice(0, 3);
 
   return (
-    <div className="min-h-screen flex flex-col bg-transparent text-slate-100">
+    <div className="min-h-screen flex flex-col bg-transparent text-[#f3f2ee]">
       <Navbar />
 
       <div className="flex-1 w-full flex flex-col">
-        {/* Breadcrumb Navigation */}
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 pt-4 pb-2 w-full">
-          <nav className="flex items-center gap-2 text-xs text-slate-500">
-            <Link href="/" className="hover:text-slate-300 transition">
-              Home
+        {/* Editorial Breadcrumb Bar */}
+        <div className="max-w-7xl mx-auto px-4 sm:px-6 pt-5 pb-2 w-full">
+          <nav className="flex items-center gap-2 text-[11px] font-mono-studio uppercase tracking-wider text-[#9395a0]">
+            <Link href="/" className="hover:text-[#f3f2ee] transition">
+              Studio
             </Link>
-            <ChevronRight className="w-3.5 h-3.5 text-slate-700" />
-            <Link href={`/#${tool.category}`} className="hover:text-slate-300 capitalize transition">
+            <ChevronRight className="w-3.5 h-3.5 opacity-50" />
+            <Link href={`/#${tool.category}`} className="hover:text-[#f3f2ee] transition">
               {tool.category}
             </Link>
-            <ChevronRight className="w-3.5 h-3.5 text-slate-700" />
-            <span className="text-slate-300 font-medium">{tool.name}</span>
+            <ChevronRight className="w-3.5 h-3.5 opacity-50" />
+            <span className="text-[#f3f2ee] font-semibold">{tool.name}</span>
           </nav>
         </div>
 
-        {/* Dual-Pane Dashboard Workspace */}
+        {/* Dual-Pane Studio Workspace */}
         <DualPaneWorkspace activeTool={tool}>
           <div className="space-y-10">
             <ToolRunner tool={tool} />
 
-            {/* Direct Feedback & Bug Reporting Block */}
             <FeedbackReportBlock toolName={tool.name} toolSlug={tool.slug} />
 
-            {/* Related Tools */}
             {relatedTools.length > 0 && (
-              <section className="space-y-3 pt-6 border-t border-white/5">
-                <h4 className="text-xs font-semibold text-slate-400 uppercase tracking-wider">
-                  More {tool.category} tools
+              <section className="space-y-3 pt-6 border-t border-[#f3f2ee]/10">
+                <h4 className="font-mono-studio text-[11px] font-semibold text-[#9395a0] uppercase tracking-[0.18em]">
+                  More {tool.category} workspaces
                 </h4>
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                   {relatedTools.map((rel) => (
                     <Link
                       key={rel.slug}
                       href={`/tools/${rel.slug}`}
-                      className="glass-card p-3.5 rounded-xl flex items-center justify-between group text-xs"
+                      className="studio-glass hover:border-[#f3f2ee]/30 p-4 rounded-2xl flex items-center justify-between group text-xs transition"
                     >
-                      <span className="font-medium text-slate-300 group-hover:text-blue-400 transition truncate">
+                      <span className="font-semibold text-[#d8d7d0] group-hover:text-[#f3f2ee] transition truncate">
                         {rel.name}
                       </span>
-                      <ArrowRight className="w-3.5 h-3.5 text-slate-500 group-hover:text-blue-400 group-hover:translate-x-1 transition shrink-0 ml-2" />
+                      <ArrowUpRight className="w-4 h-4 text-[#9395a0] group-hover:text-[#7dd3fc] group-hover:translate-x-0.5 group-hover:-translate-y-0.5 transition shrink-0 ml-2" />
                     </Link>
                   ))}
                 </div>

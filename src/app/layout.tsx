@@ -1,19 +1,34 @@
 import type { Metadata, Viewport } from 'next';
+import { Space_Grotesk, JetBrains_Mono } from 'next/font/google';
 import './globals.css';
 import { PWAProvider } from '@/components/common/PWARegistration';
-import { RealisticGalaxyBackground } from '@/components/common/RealisticGalaxyBackground';
+import { StudioShell } from '@/components/studio/StudioShell';
+
+const spaceGrotesk = Space_Grotesk({
+  subsets: ['latin'],
+  weight: ['400', '500', '600', '700'],
+  variable: '--font-sans',
+  display: 'swap',
+});
+
+const jetbrainsMono = JetBrains_Mono({
+  subsets: ['latin'],
+  weight: ['400', '500', '600'],
+  variable: '--font-mono',
+  display: 'swap',
+});
 
 export const viewport: Viewport = {
-  themeColor: '#080c14',
+  themeColor: '#060609',
   width: 'device-width',
   initialScale: 1,
-  maximumScale: 1,
+  maximumScale: 5,
 };
 
 export const metadata: Metadata = {
-  title: 'FileForge Pro — Faster, Better & 100% Private File & PDF Tools',
+  title: 'FileForge Pro — Local-First 3D Creative File Studio',
   description:
-    'Free, in-browser file utility suite. Convert PPT to PDF, merge, split, compress, watermark, lock/unlock PDFs, resize images, extract ZIPs with zero server uploads.',
+    'Free, 100% in-browser file studio. Convert PPT to PDF, merge, split, compress, watermark, lock/unlock PDFs, run OCR & forensic checks with zero cloud uploads.',
   manifest: '/manifest.webmanifest',
   appleWebApp: {
     capable: true,
@@ -38,7 +53,10 @@ export default function RootLayout({
   children: React.ReactNode;
 }) {
   return (
-    <html lang="en" className="h-full antialiased dark">
+    <html
+      lang="en"
+      className={`h-full antialiased dark ${spaceGrotesk.variable} ${jetbrainsMono.variable}`}
+    >
       <head>
         <link rel="manifest" href="/manifest.webmanifest" />
         <link rel="apple-touch-icon" href="/icons/apple-touch-icon.png" />
@@ -50,9 +68,10 @@ export default function RootLayout({
         <meta name="apple-mobile-web-app-title" content="FileForge" />
         <meta name="application-name" content="FileForge" />
       </head>
-      <body className="min-h-full flex flex-col bg-[#050811] text-slate-100 relative">
-        <RealisticGalaxyBackground />
-        <PWAProvider>{children}</PWAProvider>
+      <body className="min-h-full flex flex-col bg-[#060609] text-[#f3f2ee] relative selection:bg-[#f3f2ee] selection:text-[#060609]">
+        <StudioShell>
+          <PWAProvider>{children}</PWAProvider>
+        </StudioShell>
       </body>
     </html>
   );

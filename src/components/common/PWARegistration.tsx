@@ -48,7 +48,6 @@ export const PWAProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [isOnline, setIsOnline] = useState(true);
   const [canInstall, setCanInstall] = useState(false);
   const [isModalOpen, setIsModalOpen] = useState(false);
-  const [showBanner, setShowBanner] = useState(false);
   const [activePlatform, setActivePlatform] = useState<'ios' | 'android' | 'windows' | 'mac'>('windows');
 
   useEffect(() => {
@@ -95,13 +94,6 @@ export const PWAProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setIsInstalled(isStandalone);
     setIsOnline(navigator.onLine);
 
-    // Show floating banner if not standalone and not dismissed this session
-    const dismissed = sessionStorage.getItem('ff_install_dismissed');
-    let bannerTimer: ReturnType<typeof setTimeout> | null = null;
-    if (!isStandalone && !dismissed) {
-      bannerTimer = setTimeout(() => setShowBanner(true), 1500);
-    }
-
     // Listen for network connectivity changes
     const handleOnline = () => setIsOnline(true);
     const handleOffline = () => setIsOnline(false);
@@ -119,7 +111,6 @@ export const PWAProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       setIsInstalled(true);
       setCanInstall(false);
       setDeferredPrompt(null);
-      setShowBanner(false);
       setIsModalOpen(false);
     };
 
@@ -127,7 +118,6 @@ export const PWAProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     window.addEventListener('appinstalled', handleAppInstalled);
 
     return () => {
-      if (bannerTimer) clearTimeout(bannerTimer);
       if (onLoadRegister) window.removeEventListener('load', onLoadRegister);
       window.removeEventListener('online', handleOnline);
       window.removeEventListener('offline', handleOffline);
@@ -146,7 +136,6 @@ export const PWAProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       if (choice.outcome === 'accepted') {
         setIsInstalled(true);
         setIsModalOpen(false);
-        setShowBanner(false);
       }
       setDeferredPrompt(null);
       setCanInstall(false);
@@ -154,11 +143,6 @@ export const PWAProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       // Open device-tailored guidance modal
       setIsModalOpen(true);
     }
-  };
-
-  const dismissBanner = () => {
-    setShowBanner(false);
-    sessionStorage.setItem('ff_install_dismissed', 'true');
   };
 
   return (
@@ -173,54 +157,6 @@ export const PWAProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       }}
     >
       {children}
-
-      {/* Floating Bottom Install Banner */}
-      {showBanner && !isInstalled && (
-        <aside
-          aria-label="Install FileForge app"
-          className="fixed bottom-4 left-4 right-4 sm:left-auto sm:right-6 sm:max-w-md z-40 bg-slate-900/95 border border-cyan-500/30 backdrop-blur-xl p-4 rounded-2xl shadow-2xl shadow-cyan-950/50 transition-all duration-300 animate-in fade-in slide-in-from-bottom-4"
-        >
-          <div className="flex items-start gap-3">
-            <div className="w-10 h-10 rounded-xl bg-gradient-to-tr from-blue-600 to-cyan-500 flex items-center justify-center shrink-0 shadow-lg shadow-blue-500/30">
-              <Download className="w-5 h-5 text-white" />
-            </div>
-            <div className="flex-1 min-w-0">
-              <div className="flex items-center justify-between gap-2">
-                <h3 className="text-sm font-semibold text-white flex items-center gap-1.5">
-                  Install FileForge App
-                  <span className="text-[10px] px-1.5 py-0.2 rounded-full bg-cyan-500/20 text-cyan-300 border border-cyan-500/30">
-                    Offline
-                  </span>
-                </h3>
-                <button
-                  onClick={dismissBanner}
-                  className="text-slate-400 hover:text-white p-1 rounded-lg hover:bg-white/5 transition"
-                  aria-label="Dismiss banner"
-                >
-                  <X className="w-4 h-4" />
-                </button>
-              </div>
-              <p className="text-xs text-slate-300 mt-1">
-                Install as a standalone app to use all 40+ tools 100% offline without internet.
-              </p>
-              <div className="flex items-center gap-2 mt-3">
-                <button
-                  onClick={installApp}
-                  className="px-3 py-1.5 rounded-lg bg-gradient-to-r from-blue-600 to-cyan-500 hover:from-blue-500 hover:to-cyan-400 text-white text-xs font-semibold shadow-md shadow-blue-500/20 transition cursor-pointer"
-                >
-                  Install Now
-                </button>
-                <button
-                  onClick={openInstallModal}
-                  className="px-2.5 py-1.5 rounded-lg text-xs text-slate-400 hover:text-white hover:bg-white/5 transition cursor-pointer"
-                >
-                  How to install?
-                </button>
-              </div>
-            </div>
-          </div>
-        </aside>
-      )}
 
       {/* Universal Device-Adaptive Install Guide Modal */}
       {isModalOpen && (
@@ -460,11 +396,11 @@ export const PWAInstallButton: React.FC = () => {
   return (
     <button
       onClick={installApp}
-      className="btn-3d flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-gradient-to-r from-blue-600 via-indigo-600 to-cyan-500 text-white text-xs font-bold cursor-pointer"
+      className="flex items-center gap-1.5 px-3.5 py-1.5 rounded-[100px] bg-[#f3f2ee] hover:bg-[#7dd3fc] text-[#060609] text-xs font-semibold transition-colors duration-250 cursor-pointer whitespace-nowrap shrink-0"
       title="Install FileForge on your Phone, Windows, or Mac"
     >
       <Download className="w-3.5 h-3.5" />
-      <span>Install App</span>
+      <span>Install</span>
     </button>
   );
 };

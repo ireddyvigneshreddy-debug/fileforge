@@ -6,29 +6,20 @@ import { usePathname } from 'next/navigation';
 import {
   PanelLeftClose,
   PanelLeftOpen,
-  Sparkles,
   Layers,
   Scan,
   ShieldCheck,
   Search,
-  Star,
   FileText,
-  Image as ImageIcon,
-  FileSpreadsheet,
-  Lock,
-  Scissors,
-  Combine,
   Wrench,
-  Clock,
-  Trash2,
-  ChevronRight,
 } from 'lucide-react';
 import { clearPendingFiles } from '@/lib/pending-file-store';
-import { TOOLS, CATEGORIES, ToolDefinition, ToolCategory } from '@/lib/tools-registry';
+import { TOOLS, ToolDefinition, ToolCategory } from '@/lib/tools-registry';
 import { BatchPipelineStudio } from '@/components/pipeline/BatchPipelineStudio';
 import { ClientSideOCRScanner } from '@/components/ocr/ClientSideOCRScanner';
 import { AutoPurgeSecurityModal } from '@/components/security/AutoPurgeSecurityModal';
 import { MobileBottomNav } from '@/components/layout/MobileBottomNav';
+import { useStudio } from '@/components/studio/StudioShell';
 
 interface DualPaneWorkspaceProps {
   children?: React.ReactNode;
@@ -40,15 +31,14 @@ export const DualPaneWorkspace: React.FC<DualPaneWorkspaceProps> = ({
   activeTool,
 }) => {
   const pathname = usePathname();
+  const { setActiveModule } = useStudio();
   const [isSidebarCollapsed, setIsSidebarCollapsed] = useState(false);
   const [sidebarFilter, setSidebarFilter] = useState('');
   const [selectedCategory, setSelectedCategory] = useState<ToolCategory | 'all'>('all');
   const [activeTab, setActiveTab] = useState<'tools' | 'pipeline' | 'ocr'>('tools');
   const [isSecurityModalOpen, setIsSecurityModalOpen] = useState(false);
-  const [favorites, setFavorites] = useState<string[]>([]);
   const [purgeTimerMinutes, setPurgeTimerMinutes] = useState(60);
 
-  // Auto-switch tab if current URL is one of the flagship studio tools, or return to tool view
   useEffect(() => {
     if (pathname.includes('batch-pipeline')) {
       setActiveTab('pipeline');
@@ -59,12 +49,17 @@ export const DualPaneWorkspace: React.FC<DualPaneWorkspaceProps> = ({
     }
   }, [pathname]);
 
-  // Load favorites and purge timer
+  useEffect(() => {
+    if (activeTab === 'pipeline' || activeTab === 'ocr') {
+      setActiveModule('ai');
+    } else if (activeTool) {
+      setActiveModule(activeTool.category);
+    }
+  }, [activeTab, activeTool, setActiveModule]);
+
   useEffect(() => {
     if (typeof window !== 'undefined') {
       try {
-        const savedFavs = localStorage.getItem('fileforge_favorites');
-        if (savedFavs) setFavorites(JSON.parse(savedFavs));
         const savedPurge = localStorage.getItem('fileforge_purge_interval');
         if (savedPurge) setPurgeTimerMinutes(parseInt(savedPurge, 10));
       } catch (e) {
@@ -86,7 +81,6 @@ export const DualPaneWorkspace: React.FC<DualPaneWorkspaceProps> = ({
     });
   }, [selectedCategory, sidebarFilter]);
 
-  // Categorized tool counts
   const counts = useMemo(() => {
     return {
       all: TOOLS.length,
@@ -106,7 +100,6 @@ export const DualPaneWorkspace: React.FC<DualPaneWorkspaceProps> = ({
     }
   };
 
-  // Enforce configured auto-purge interval automatically
   useEffect(() => {
     if (typeof window === 'undefined') return;
     const onIntervalChanged = (e: Event) => {
@@ -141,62 +134,70 @@ export const DualPaneWorkspace: React.FC<DualPaneWorkspaceProps> = ({
 
   return (
     <div className="flex-1 flex flex-col md:flex-row min-h-[calc(100vh-140px)] w-full relative">
-      {/* 1. COLLAPSIBLE 3D HUD SIDEBAR (DESKTOP / TABLET) */}
+      {/* Soft center chamber scrim behind sidebar & workspace so titles, sliders & previews stay ultra-legible */}
+      <div
+        aria-hidden="true"
+        className="pointer-events-none fixed inset-0 z-0 hidden dark:block"
+        style={{
+          background:
+            'radial-gradient(ellipse 68% 72% at 58% 48%, rgba(6, 6, 9, 0.72) 0%, rgba(6, 6, 9, 0.32) 60%, transparent 100%)',
+        }}
+      />
+
+      {/* 1. COLLAPSIBLE OBSIDIAN STUDIO SIDEBAR */}
       <aside
-        className={`hidden md:flex flex-col border-r border-cyan-500/20 hud-glass-3d transition-all duration-300 z-20 shrink-0 ${
+        className={`hidden md:flex flex-col border-r border-[#f3f2ee]/10 studio-glass transition-all duration-300 z-20 shrink-0 ${
           isSidebarCollapsed ? 'w-18' : 'w-72 lg:w-80'
         }`}
       >
-        {/* Sidebar Header & Toggle */}
-        <div className="p-3.5 border-b border-white/10 flex items-center justify-between">
+        <div className="p-3.5 border-b border-[#f3f2ee]/10 flex items-center justify-between">
           {!isSidebarCollapsed && (
             <div className="flex items-center gap-2">
               <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
-              <span className="text-xs font-bold text-white uppercase tracking-wider">Tool Catalog</span>
+              <span className="font-mono-studio text-[11px] font-semibold text-[#f3f2ee] uppercase tracking-wider">
+                Directory ({TOOLS.length})
+              </span>
             </div>
           )}
           <button
             type="button"
             onClick={() => setIsSidebarCollapsed((prev) => !prev)}
-            className="p-1.5 rounded-xl bg-white/5 hover:bg-white/10 text-slate-400 hover:text-white transition mx-auto cursor-pointer"
+            className="p-1.5 rounded-full bg-[#f3f2ee]/[0.06] hover:bg-[#f3f2ee]/[0.14] text-[#9395a0] hover:text-[#f3f2ee] transition mx-auto cursor-pointer"
             title={isSidebarCollapsed ? 'Expand Sidebar' : 'Collapse Sidebar'}
           >
             {isSidebarCollapsed ? <PanelLeftOpen className="w-4 h-4" /> : <PanelLeftClose className="w-4 h-4" />}
           </button>
         </div>
 
-        {/* Search & Category Tabs (Expanded State) */}
         {!isSidebarCollapsed && (
-          <div className="p-3.5 space-y-3 border-b border-white/5">
-            {/* Quick Search */}
+          <div className="p-3.5 space-y-3 border-b border-[#f3f2ee]/10">
             <div className="relative">
-              <Search className="w-3.5 h-3.5 absolute left-3 top-1/2 -translate-y-1/2 text-slate-500" />
+              <Search className="w-3.5 h-3.5 absolute left-3.5 top-1/2 -translate-y-1/2 text-[#9395a0]" />
               <input
                 type="text"
                 placeholder={`Filter ${TOOLS.length} tools...`}
                 value={sidebarFilter}
                 onChange={(e) => setSidebarFilter(e.target.value)}
-                className="w-full bg-slate-900/90 pl-8 pr-3 py-1.5 rounded-xl border border-white/10 text-xs text-white placeholder-slate-500 focus:outline-none focus:border-blue-400"
+                className="w-full bg-[#060609]/80 pl-9 pr-3 py-1.5 rounded-[100px] border border-[#f3f2ee]/12 text-xs text-[#f3f2ee] placeholder-[#9395a0] focus:outline-none focus:border-[#7dd3fc]/60"
               />
             </div>
 
-            {/* Quick Category Chips */}
-            <div className="flex flex-wrap gap-1 text-[11px]">
+            <div className="flex flex-wrap gap-1 text-[10px] font-mono-studio">
               {[
                 { id: 'all', label: 'All', count: counts.all },
-                { id: 'ai', label: 'AI & OCR', count: counts.ai },
+                { id: 'ai', label: 'AI', count: counts.ai },
                 { id: 'pdf', label: 'PDF', count: counts.pdf },
-                { id: 'image', label: 'Image', count: counts.image },
-                { id: 'document', label: 'Docs', count: counts.document },
+                { id: 'image', label: 'IMG', count: counts.image },
+                { id: 'document', label: 'DOCS', count: counts.document },
               ].map((cat) => (
                 <button
                   key={cat.id}
                   type="button"
                   onClick={() => setSelectedCategory(cat.id as ToolCategory | 'all')}
-                  className={`px-2 py-0.5 rounded-lg font-medium transition cursor-pointer ${
+                  className={`px-2.5 py-1 rounded-[100px] font-medium transition cursor-pointer ${
                     selectedCategory === cat.id
-                      ? 'bg-blue-600 text-white shadow'
-                      : 'bg-white/5 text-slate-400 hover:text-white'
+                      ? 'bg-[#f3f2ee] text-[#060609]'
+                      : 'bg-[#f3f2ee]/[0.05] text-[#9395a0] hover:text-[#f3f2ee]'
                   }`}
                 >
                   {cat.label} ({cat.count})
@@ -206,8 +207,8 @@ export const DualPaneWorkspace: React.FC<DualPaneWorkspaceProps> = ({
           </div>
         )}
 
-        {/* Scrollable Tool Items List */}
-        <div className="flex-1 overflow-y-auto p-2 space-y-1 scrollbar-thin">
+        {/* Scrollable Tool Items List (isolated from Lenis wheel hijacking) */}
+        <div className="flex-1 overflow-y-auto p-2 space-y-1 max-h-[calc(100vh-220px)]" data-lenis-prevent>
           {filteredSidebarTools.map((tool) => {
             const isActive = activeTool?.slug === tool.slug || pathname.includes(tool.slug);
 
@@ -216,8 +217,10 @@ export const DualPaneWorkspace: React.FC<DualPaneWorkspaceProps> = ({
                 <Link
                   key={tool.slug}
                   href={`/tools/${tool.slug}`}
-                  className={`w-10 h-10 mx-auto rounded-xl flex items-center justify-center transition group relative ${
-                    isActive ? 'bg-blue-600 text-white shadow-lg' : 'text-slate-400 hover:bg-white/5 hover:text-white'
+                  className={`w-10 h-10 mx-auto rounded-full flex items-center justify-center transition ${
+                    isActive
+                      ? 'bg-[#f3f2ee] text-[#060609]'
+                      : 'text-[#9395a0] hover:bg-[#f3f2ee]/10 hover:text-[#f3f2ee]'
                   }`}
                   title={`${tool.name} (${tool.category})`}
                 >
@@ -230,28 +233,36 @@ export const DualPaneWorkspace: React.FC<DualPaneWorkspaceProps> = ({
               <Link
                 key={tool.slug}
                 href={`/tools/${tool.slug}`}
-                className={`p-2.5 rounded-xl flex items-center justify-between text-xs transition group ${
+                className={`p-2.5 rounded-2xl flex items-center justify-between text-xs transition group ${
                   isActive
-                    ? 'bg-blue-600/20 border border-blue-500/40 text-blue-200 shadow-sm'
-                    : 'text-slate-300 hover:bg-white/5 hover:text-white'
+                    ? 'bg-[#f3f2ee] text-[#060609] font-semibold'
+                    : 'text-[#d8d7d0] hover:bg-[#f3f2ee]/[0.06] hover:text-[#f3f2ee]'
                 }`}
               >
                 <div className="flex items-center gap-2.5 truncate">
                   <span
-                    className={`w-1.5 h-1.5 rounded-full ${
-                      tool.category === 'ai'
-                        ? 'bg-cyan-400'
+                    className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                      isActive
+                        ? 'bg-[#060609]'
+                        : tool.category === 'ai'
+                        ? 'bg-[#7dd3fc]'
                         : tool.category === 'pdf'
                         ? 'bg-rose-400'
                         : tool.category === 'image'
                         ? 'bg-emerald-400'
-                        : 'bg-amber-400'
+                        : 'bg-amber-300'
                     }`}
                   />
-                  <span className="font-medium truncate">{tool.name}</span>
+                  <span className="truncate">{tool.name}</span>
                 </div>
                 {tool.badge && (
-                  <span className="text-[9px] font-bold px-1.5 py-0.2 rounded bg-white/10 text-slate-300 group-hover:text-white shrink-0 ml-1">
+                  <span
+                    className={`font-mono-studio text-[9px] px-2 py-0.2 rounded-[100px] shrink-0 ml-1 ${
+                      isActive
+                        ? 'bg-[#060609]/12 text-[#060609]'
+                        : 'bg-[#f3f2ee]/[0.07] text-[#9395a0] group-hover:text-[#f3f2ee]'
+                    }`}
+                  >
                     {tool.badge}
                   </span>
                 )}
@@ -260,9 +271,8 @@ export const DualPaneWorkspace: React.FC<DualPaneWorkspaceProps> = ({
           })}
         </div>
 
-        {/* Sidebar Footer Security Status */}
         {!isSidebarCollapsed && (
-          <div className="p-3 border-t border-white/10 bg-slate-950/80 flex items-center justify-between text-[11px] text-slate-400">
+          <div className="p-3 border-t border-[#f3f2ee]/10 bg-[#060609]/80 flex items-center justify-between text-[11px] text-[#9395a0]">
             <button
               onClick={() => setIsSecurityModalOpen(true)}
               className="flex items-center gap-1.5 hover:text-emerald-300 transition cursor-pointer"
@@ -270,81 +280,79 @@ export const DualPaneWorkspace: React.FC<DualPaneWorkspaceProps> = ({
               <ShieldCheck className="w-3.5 h-3.5 text-emerald-400" />
               <span>Auto-Purge ({purgeTimerMinutes}m)</span>
             </button>
-            <span className="text-[9px] font-mono text-slate-500">WASM RAM</span>
+            <span className="text-[9px] font-mono-studio text-[#9395a0]">WASM RAM</span>
           </div>
         )}
       </aside>
 
-      {/* 2. CENTRAL SPACIOUS 3D HUD WORKSPACE STAGE */}
-      <main className="flex-1 flex flex-col p-4 sm:p-6 lg:p-8 max-w-6xl mx-auto w-full space-y-6 pb-20 md:pb-8 relative z-10">
-        {/* Workspace Telemetry & Privacy Banner */}
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-3 rounded-2xl hud-glass-3d holo-border text-xs text-slate-300">
-          <div className="flex items-center gap-2">
+      {/* 2. DISTRACTION-FREE WORKSPACE STAGE */}
+      <main className="flex-1 flex flex-col p-4 sm:p-6 lg:p-8 max-w-6xl mx-auto w-full space-y-6 pb-20 md:pb-10 relative z-10">
+        {/* Privacy & Telemetry Pill Bar */}
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 px-4 py-3 rounded-2xl studio-glass text-xs text-[#d8d7d0]">
+          <div className="flex items-center gap-2.5">
             <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
-            <span className="font-semibold text-white">100% Client-Side WebAssembly (WASM) Engine</span>
-            <span className="text-slate-500 hidden sm:inline">•</span>
-            <span className="text-slate-400 hidden sm:inline">Zero bytes uploaded to servers • Total privacy in device RAM</span>
+            <span className="font-semibold text-[#f3f2ee]">100% Client-Side WASM Engine</span>
+            <span className="text-[#9395a0] hidden sm:inline">•</span>
+            <span className="text-[#9395a0] hidden sm:inline">Zero server uploads • Runs strictly in device RAM</span>
           </div>
 
           <button
             type="button"
             onClick={() => setIsSecurityModalOpen(true)}
-            className="self-start sm:self-auto px-2.5 py-1 rounded-lg bg-emerald-500/10 border border-emerald-500/20 text-emerald-400 text-[11px] font-semibold flex items-center gap-1.5 hover:bg-emerald-500/20 transition cursor-pointer"
+            className="self-start sm:self-auto px-3.5 py-1.5 rounded-[100px] bg-emerald-500/10 border border-emerald-400/25 text-emerald-300 text-[11px] font-mono-studio flex items-center gap-1.5 hover:bg-emerald-500/20 transition cursor-pointer"
           >
             <ShieldCheck className="w-3.5 h-3.5" />
-            <span>Security &amp; Auto-Purge</span>
+            <span>SECURITY &amp; PURGE</span>
           </button>
         </div>
 
-        {/* WORKSPACE TAB SWITCHER */}
-        <div className="flex items-center gap-1.5 overflow-x-auto p-1.5 rounded-2xl hud-glass-3d border border-cyan-500/20 text-xs scrollbar-none">
+        {/* Pill Mode Switcher */}
+        <div className="flex items-center gap-1.5 overflow-x-auto p-1.5 rounded-[100px] studio-glass text-xs scrollbar-none">
           <button
             type="button"
             onClick={() => setActiveTab('tools')}
-            className={`px-3.5 py-2 rounded-xl font-bold transition flex items-center gap-2 cursor-pointer ${
+            className={`px-4 py-2 rounded-[100px] font-semibold transition flex items-center gap-2 shrink-0 cursor-pointer ${
               activeTab === 'tools'
-                ? 'bg-gradient-to-r from-blue-600 to-indigo-600 text-white shadow-md'
-                : 'text-slate-400 hover:text-white hover:bg-white/5'
+                ? 'bg-[#f3f2ee] text-[#060609]'
+                : 'text-[#9395a0] hover:text-[#f3f2ee] hover:bg-[#f3f2ee]/[0.06]'
             }`}
           >
-            <Wrench className="w-4 h-4" />
-            <span>Active Tool Workstation</span>
-            {activeTool && <span className="text-[10px] opacity-80">({activeTool.name})</span>}
+            <Wrench className="w-3.5 h-3.5" />
+            <span>Active Workspace</span>
+            {activeTool && <span className="text-[10px] opacity-75 hidden sm:inline">({activeTool.name})</span>}
           </button>
 
           <button
             type="button"
             onClick={() => setActiveTab('pipeline')}
-            className={`px-3.5 py-2 rounded-xl font-bold transition flex items-center gap-2 cursor-pointer ${
+            className={`px-4 py-2 rounded-[100px] font-semibold transition flex items-center gap-2 shrink-0 cursor-pointer ${
               activeTab === 'pipeline'
-                ? 'bg-gradient-to-r from-indigo-600 to-purple-600 text-white shadow-md'
-                : 'text-slate-400 hover:text-white hover:bg-white/5'
+                ? 'bg-[#f3f2ee] text-[#060609]'
+                : 'text-[#9395a0] hover:text-[#f3f2ee] hover:bg-[#f3f2ee]/[0.06]'
             }`}
           >
-            <Layers className="w-4 h-4 text-indigo-300" />
+            <Layers className="w-3.5 h-3.5" />
             <span>Batch Pipeline Studio</span>
           </button>
 
           <button
             type="button"
             onClick={() => setActiveTab('ocr')}
-            className={`px-3.5 py-2 rounded-xl font-bold transition flex items-center gap-2 cursor-pointer ${
+            className={`px-4 py-2 rounded-[100px] font-semibold transition flex items-center gap-2 shrink-0 cursor-pointer ${
               activeTab === 'ocr'
-                ? 'bg-gradient-to-r from-emerald-600 to-teal-600 text-white shadow-md'
-                : 'text-slate-400 hover:text-white hover:bg-white/5'
+                ? 'bg-[#f3f2ee] text-[#060609]'
+                : 'text-[#9395a0] hover:text-[#f3f2ee] hover:bg-[#f3f2ee]/[0.06]'
             }`}
           >
-            <Scan className="w-4 h-4 text-emerald-300" />
-            <span>Client-Side OCR Scanner</span>
+            <Scan className="w-3.5 h-3.5" />
+            <span>Client-Side OCR</span>
           </button>
         </div>
 
         {/* WORKSPACE CONTENT PANELS */}
         <div className="flex-1 w-full">
           {activeTab === 'tools' && (
-            <div className="w-full transition-opacity duration-200">
-              {children}
-            </div>
+            <div className="w-full transition-opacity duration-200">{children}</div>
           )}
 
           {activeTab === 'pipeline' && (
@@ -361,14 +369,12 @@ export const DualPaneWorkspace: React.FC<DualPaneWorkspaceProps> = ({
         </div>
       </main>
 
-      {/* 3. MOBILE BOTTOM NAVIGATION (TOUCH OPTIMIZED) */}
       <MobileBottomNav
         activeTab={activeTab}
         onTabChange={(t) => setActiveTab(t)}
         onOpenSecurity={() => setIsSecurityModalOpen(true)}
       />
 
-      {/* 4. SECURITY & AUTO-DESTRUCTION MODAL */}
       <AutoPurgeSecurityModal
         isOpen={isSecurityModalOpen}
         onClose={() => setIsSecurityModalOpen(false)}

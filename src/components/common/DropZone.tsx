@@ -3,6 +3,8 @@
 import React, { useRef, useState } from 'react';
 import { UploadCloud, File, Trash2, ArrowUp, ArrowDown, AlertCircle, Camera } from 'lucide-react';
 import { CameraCaptureModal } from '@/components/common/CameraCaptureModal';
+import { CrosshairCorners } from '@/components/studio/EditorialPrimitives';
+import { emitSpatialActivity } from '@/components/studio/spatial-world-types';
 
 interface DropZoneProps {
   files: File[];
@@ -22,6 +24,7 @@ export const DropZone: React.FC<DropZoneProps> = ({
   const [isDragging, setIsDragging] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [showCameraModal, setShowCameraModal] = useState(false);
+  const [tilt, setTilt] = useState({ rx: 0, ry: 0, gx: 50, gy: 50, hover: false });
   const inputRef = useRef<HTMLInputElement>(null);
 
   const formatSize = (bytes: number) => {
@@ -33,13 +36,17 @@ export const DropZone: React.FC<DropZoneProps> = ({
   const handleDragOver = (e: React.DragEvent) => {
     e.preventDefault();
     e.stopPropagation();
-    setIsDragging(true);
+    if (!isDragging) {
+      setIsDragging(true);
+      emitSpatialActivity({ dragging: true });
+    }
   };
 
   const handleDragLeave = (e: React.DragEvent) => {
     e.preventDefault();
     e.stopPropagation();
     setIsDragging(false);
+    emitSpatialActivity({ dragging: false });
   };
 
   const validateAndAddFiles = (incoming: FileList | null) => {
@@ -60,6 +67,7 @@ export const DropZone: React.FC<DropZoneProps> = ({
     e.preventDefault();
     e.stopPropagation();
     setIsDragging(false);
+    emitSpatialActivity({ dragging: false, pulse: 0.7 });
     validateAndAddFiles(e.dataTransfer.files);
   };
 
@@ -83,27 +91,73 @@ export const DropZone: React.FC<DropZoneProps> = ({
     onFilesChange(reordered);
   };
 
+  const handleMouseMove = (e: React.MouseEvent<HTMLDivElement>) => {
+    const rect = e.currentTarget.getBoundingClientRect();
+    const x = e.clientX - rect.left;
+    const y = e.clientY - rect.top;
+    const nx = (x - rect.width / 2) / (rect.width / 2);
+    const ny = (y - rect.height / 2) / (rect.height / 2);
+    setTilt({
+      rx: -ny * 3.2,
+      ry: nx * 3.6,
+      gx: (x / rect.width) * 100,
+      gy: (y / rect.height) * 100,
+      hover: true,
+    });
+  };
+
+  const handleMouseLeave = () => {
+    setTilt({ rx: 0, ry: 0, gx: 50, gy: 50, hover: false });
+  };
+
   const acceptString = accept.length > 0 ? accept.join(',') : '*/*';
 
   return (
-    <div className="space-y-4">
-      {/* Drop Zone Box */}
+    <div className="space-y-4" style={{ perspective: '1200px' }}>
+      {/* Animated 3D / Glass Drop Zone Stage */}
       <div
         onDragOver={handleDragOver}
         onDragLeave={handleDragLeave}
         onDrop={handleDrop}
+        onMouseMove={handleMouseMove}
+        onMouseLeave={handleMouseLeave}
         onClick={() => inputRef.current?.click()}
-        className={`relative border-2 border-dashed rounded-3xl p-8 sm:p-12 text-center cursor-pointer transition-all duration-300 ${
+        className={`group relative border border-dashed rounded-3xl p-8 sm:p-12 text-center cursor-pointer overflow-hidden transition-all duration-300 studio-glass ${
           isDragging
-            ? 'border-cyan-400 bg-blue-500/15 scale-[1.01]'
-            : 'border-white/15 bg-gradient-to-b from-slate-900/60 to-slate-950/70 hover:border-cyan-500/50 hover:bg-slate-900/80'
+            ? 'border-[#7dd3fc] bg-[#7dd3fc]/10 scale-[1.01]'
+            : 'border-[#f3f2ee]/20 hover:border-[#f3f2ee]/45'
         }`}
         style={{
+          transformStyle: 'preserve-3d',
+          transform: isDragging
+            ? 'rotateX(2deg) scale(1.01)'
+            : tilt.hover
+            ? `rotateX(${tilt.rx.toFixed(2)}deg) rotateY(${tilt.ry.toFixed(2)}deg)`
+            : 'rotateX(0deg) rotateY(0deg)',
           boxShadow: isDragging
-            ? '0 25px 50px -10px rgba(6, 182, 212, 0.35), inset 0 0 40px rgba(6, 182, 212, 0.2)'
-            : 'inset 0 2px 12px rgba(0, 0, 0, 0.6), 0 12px 30px -10px rgba(0, 0, 0, 0.5)',
+            ? '0 28px 60px -16px rgba(125, 211, 252, 0.32), inset 0 0 42px rgba(125, 211, 252, 0.16)'
+            : 'inset 0 1px 0 rgba(243, 242, 238, 0.1), 0 24px 56px -22px rgba(0, 0, 0, 0.85)',
         }}
       >
+        <CrosshairCorners tone={isDragging ? 'bright' : 'subtle'} />
+
+        {/* Ambient Live Shimmer Sweep */}
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-y-0 -left-1/3 w-1/3 bg-gradient-to-r from-transparent via-[#7dd3fc]/[0.06] to-transparent animate-shimmer-sweep"
+        />
+
+        {/* Dynamic Cursor Glare */}
+        {tilt.hover && (
+          <div
+            aria-hidden="true"
+            className="pointer-events-none absolute -inset-px rounded-3xl"
+            style={{
+              background: `radial-gradient(360px circle at ${tilt.gx}% ${tilt.gy}%, rgba(243, 242, 238, 0.08) 0%, rgba(125, 211, 252, 0.04) 40%, transparent 72%)`,
+            }}
+          />
+        )}
+
         <input
           ref={inputRef}
           type="file"
@@ -113,27 +167,52 @@ export const DropZone: React.FC<DropZoneProps> = ({
           className="hidden"
         />
 
-        <div className="flex flex-col items-center justify-center">
+        <div className="relative z-10 flex flex-col items-center" style={{ transformStyle: 'preserve-3d' }}>
+          {/* Floating 3D Glass Document Prism */}
           <div
-            className={`w-16 h-16 rounded-2xl flex items-center justify-center mb-4 transition-all duration-300 ${
-              isDragging
-                ? 'bg-cyan-500/25 text-cyan-300 scale-110 rotate-6 shadow-lg shadow-cyan-500/30'
-                : 'bg-white/5 text-slate-400 hover:scale-105 shadow-inner'
-            }`}
+            className="relative mb-5 animate-float"
+            style={{
+              transform: tilt.hover || isDragging ? 'translateZ(28px)' : 'translateZ(10px)',
+              transition: 'transform 0.35s cubic-bezier(0.22, 1, 0.36, 1)',
+            }}
           >
-            <UploadCloud className="w-8 h-8" />
+            <div
+              className={`absolute -inset-3 rounded-full border border-dashed border-[#7dd3fc]/30 animate-orbit-slow transition-all duration-500 ${
+                isDragging ? 'scale-125 opacity-100' : 'scale-100 opacity-60 group-hover:scale-110'
+              }`}
+            />
+            <div
+              className={`relative w-16 h-16 rounded-2xl flex items-center justify-center border transition-all duration-300 shadow-[0_14px_30px_-10px_rgba(0,0,0,0.8),inset_0_1px_0_rgba(243,242,238,0.22)] ${
+                isDragging
+                  ? 'bg-[#7dd3fc]/20 border-[#7dd3fc]/60 text-[#7dd3fc] scale-110 rotate-6'
+                  : 'bg-[#f3f2ee]/[0.06] border-[#f3f2ee]/15 text-[#f3f2ee] group-hover:text-[#7dd3fc] group-hover:border-[#7dd3fc]/40'
+              }`}
+            >
+              <UploadCloud className="w-8 h-8" />
+            </div>
           </div>
 
-          <h3 className="text-base sm:text-lg font-bold text-white mb-1">{label}</h3>
-          <p className="text-xs sm:text-sm text-slate-400 mb-5">
-            Supports {accept.length > 0 ? accept.join(', ') : 'all file formats'} • Up to{' '}
-            {maxFiles > 1 ? `${maxFiles} files at once (Batch)` : '1 file'}
+          <h3
+            className="font-display text-base sm:text-xl font-bold text-[#f3f2ee] mb-1.5 tracking-tight"
+            style={{ transform: 'translateZ(16px)' }}
+          >
+            {label}
+          </h3>
+          <p
+            className="text-xs sm:text-sm text-[#9395a0] mb-6 font-mono-studio"
+            style={{ transform: 'translateZ(12px)' }}
+          >
+            {accept.length > 0 ? accept.slice(0, 6).join(', ') : 'All formats'}
+            {accept.length > 6 ? ' +' : ''} • Max {maxFiles > 1 ? `${maxFiles} files (Batch)` : '1 file'}
           </p>
 
-          <div className="flex flex-wrap items-center justify-center gap-3.5">
+          <div
+            className="flex flex-wrap items-center justify-center gap-3"
+            style={{ transform: 'translateZ(20px)' }}
+          >
             <button
               type="button"
-              className="btn-3d px-6 py-2.5 rounded-xl bg-gradient-to-r from-blue-600 to-indigo-600 text-white text-xs sm:text-sm font-bold cursor-pointer"
+              className="px-6 py-2.5 rounded-[100px] bg-[#f3f2ee] hover:bg-[#7dd3fc] text-[#060609] text-xs sm:text-sm font-semibold transition-colors duration-250 cursor-pointer"
             >
               Choose {maxFiles > 1 ? 'Files (Batch)' : 'File'}
             </button>
@@ -144,10 +223,10 @@ export const DropZone: React.FC<DropZoneProps> = ({
                 e.stopPropagation();
                 setShowCameraModal(true);
               }}
-              className="btn-3d-slate px-4 py-2.5 rounded-xl bg-slate-800 border border-cyan-500/30 text-white text-xs sm:text-sm font-bold transition flex items-center gap-2 cursor-pointer"
+              className="px-5 py-2.5 rounded-[100px] bg-[#f3f2ee]/[0.07] hover:bg-[#f3f2ee] border border-[#f3f2ee]/18 text-[#f3f2ee] hover:text-[#060609] text-xs sm:text-sm font-semibold transition-all duration-250 flex items-center gap-2 cursor-pointer"
               title="Take a photo directly with your camera"
             >
-              <Camera className="w-4 h-4 text-cyan-400" />
+              <Camera className="w-4 h-4" />
               <span>Take Photo</span>
             </button>
           </div>
@@ -171,7 +250,7 @@ export const DropZone: React.FC<DropZoneProps> = ({
 
       {/* Error message */}
       {errorMsg && (
-        <div className="p-3 rounded-xl bg-rose-500/10 border border-rose-500/20 text-rose-400 text-xs flex items-center gap-2">
+        <div className="p-3.5 rounded-2xl bg-rose-500/10 border border-rose-500/25 text-rose-300 text-xs flex items-center gap-2">
           <AlertCircle className="w-4 h-4 shrink-0" />
           <span>{errorMsg}</span>
         </div>
@@ -179,13 +258,13 @@ export const DropZone: React.FC<DropZoneProps> = ({
 
       {/* Selected Files List */}
       {files.length > 0 && (
-        <div className="space-y-2">
-          <div className="flex items-center justify-between text-xs text-slate-400 px-1">
-            <span>
-              Selected ({files.length} {files.length === 1 ? 'file' : 'files'})
+        <div className="space-y-2.5">
+          <div className="flex items-center justify-between text-xs text-[#9395a0] px-1">
+            <span className="font-mono-studio">
+              SELECTED ({files.length} {files.length === 1 ? 'FILE' : 'FILES'})
               {files.length > 1 && (
-                <span className="ml-2 px-2 py-0.5 rounded-full bg-blue-500/10 border border-blue-500/20 text-blue-400 font-semibold text-[10px]">
-                  Batch Processing
+                <span className="ml-2 px-2.5 py-0.5 rounded-[100px] bg-[#f3f2ee]/[0.07] border border-[#f3f2ee]/15 text-[#7dd3fc] text-[10px]">
+                  BATCH
                 </span>
               )}
             </span>
@@ -193,26 +272,26 @@ export const DropZone: React.FC<DropZoneProps> = ({
               <button
                 type="button"
                 onClick={() => onFilesChange([])}
-                className="text-rose-400 hover:text-rose-300 transition"
+                className="font-mono-studio text-[11px] text-rose-300 hover:text-rose-200 transition cursor-pointer"
               >
-                Clear all
+                CLEAR ALL
               </button>
             )}
           </div>
 
-          <div className="space-y-1.5 max-h-60 overflow-y-auto pr-1">
+          <div className="space-y-1.5 max-h-60 overflow-y-auto pr-1" data-lenis-prevent>
             {files.map((file, idx) => (
               <div
                 key={`${file.name}-${idx}`}
-                className="flex items-center justify-between p-3 rounded-xl bg-slate-900/70 border border-white/10 hover:border-white/20 transition"
+                className="flex items-center justify-between p-3 rounded-2xl bg-[#060609]/75 border border-[#f3f2ee]/10 hover:border-[#f3f2ee]/25 transition"
               >
                 <div className="flex items-center gap-3 overflow-hidden">
-                  <div className="w-8 h-8 rounded-lg bg-blue-500/10 border border-blue-500/20 text-blue-400 flex items-center justify-center shrink-0">
+                  <div className="w-8 h-8 rounded-xl bg-[#f3f2ee]/[0.06] border border-[#f3f2ee]/12 text-[#7dd3fc] flex items-center justify-center shrink-0">
                     <File className="w-4 h-4" />
                   </div>
                   <div className="truncate">
-                    <p className="text-xs font-medium text-white truncate">{file.name}</p>
-                    <p className="text-[10px] text-slate-400">{formatSize(file.size)}</p>
+                    <p className="text-xs font-medium text-[#f3f2ee] truncate">{file.name}</p>
+                    <p className="font-mono-studio text-[10px] text-[#9395a0]">{formatSize(file.size)}</p>
                   </div>
                 </div>
 
@@ -223,7 +302,7 @@ export const DropZone: React.FC<DropZoneProps> = ({
                         type="button"
                         disabled={idx === 0}
                         onClick={() => moveFile(idx, 'up')}
-                        className="p-1 text-slate-400 hover:text-white disabled:opacity-30 disabled:hover:text-slate-400"
+                        className="p-1.5 rounded-full text-[#9395a0] hover:text-[#f3f2ee] hover:bg-[#f3f2ee]/10 disabled:opacity-30 cursor-pointer"
                         title="Move up"
                       >
                         <ArrowUp className="w-3.5 h-3.5" />
@@ -232,7 +311,7 @@ export const DropZone: React.FC<DropZoneProps> = ({
                         type="button"
                         disabled={idx === files.length - 1}
                         onClick={() => moveFile(idx, 'down')}
-                        className="p-1 text-slate-400 hover:text-white disabled:opacity-30 disabled:hover:text-slate-400"
+                        className="p-1.5 rounded-full text-[#9395a0] hover:text-[#f3f2ee] hover:bg-[#f3f2ee]/10 disabled:opacity-30 cursor-pointer"
                         title="Move down"
                       >
                         <ArrowDown className="w-3.5 h-3.5" />
@@ -242,7 +321,7 @@ export const DropZone: React.FC<DropZoneProps> = ({
                   <button
                     type="button"
                     onClick={() => removeFile(idx)}
-                    className="p-1 text-slate-400 hover:text-rose-400 transition ml-1"
+                    className="p-1.5 rounded-full text-[#9395a0] hover:text-rose-300 hover:bg-rose-500/10 transition ml-1 cursor-pointer"
                     title="Remove file"
                   >
                     <Trash2 className="w-3.5 h-3.5" />

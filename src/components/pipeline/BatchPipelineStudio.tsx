@@ -19,6 +19,7 @@ import * as ImageEngine from '@/lib/image-engine';
 import * as ArchiveEngine from '@/lib/archive-engine';
 import * as DocEngine from '@/lib/document-engine';
 import { consumePendingFiles } from '@/lib/pending-file-store';
+import { emitSpatialActivity } from '@/components/studio/spatial-world-types';
 
 interface PipelineStep {
   id: string;
@@ -42,6 +43,13 @@ export const BatchPipelineStudio: React.FC = () => {
   const fileInputRef = useRef<HTMLInputElement>(null);
   const activeUrlsRef = useRef<Set<string>>(new Set());
   const abortRef = useRef<AbortController | null>(null);
+
+  useEffect(() => {
+    emitSpatialActivity({ processing: isProcessing });
+    return () => {
+      if (isProcessing) emitSpatialActivity({ processing: false });
+    };
+  }, [isProcessing]);
 
   const registerUrl = useCallback((url: string) => {
     activeUrlsRef.current.add(url);

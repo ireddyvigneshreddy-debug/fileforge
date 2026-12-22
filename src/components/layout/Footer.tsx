@@ -4,6 +4,7 @@ import React, { useState } from 'react';
 import Link from 'next/link';
 import { ShieldCheck, Mail, Bug, Copy, Check, MessageSquare } from 'lucide-react';
 import { BrandLogo } from '@/components/common/BrandLogo';
+import { CrosshairCorners } from '@/components/studio/EditorialPrimitives';
 import { TOOLS } from '@/lib/tools-registry';
 
 const DEVELOPER_EMAIL = 'ireddyvigneshreddy@gmail.com';
@@ -20,114 +21,91 @@ export const Footer: React.FC = () => {
   };
 
   return (
-    <footer className="border-t border-white/10 bg-slate-950/80 py-10 mt-16 text-xs text-slate-500">
+    <footer className="relative border-t border-[#f3f2ee]/10 bg-[#060609]/60 backdrop-blur-xl py-12 mt-20 text-xs text-[#9395a0]">
       <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 space-y-8">
         {/* Developer Feedback & Issue Reporting Strip */}
-        <div className="p-4 sm:p-5 rounded-2xl bg-slate-900/90 border border-white/10 flex flex-col md:flex-row items-start md:items-center justify-between gap-4">
-          <div className="flex items-start sm:items-center gap-3">
-            <div className="w-9 h-9 rounded-xl bg-cyan-500/10 border border-cyan-500/20 text-cyan-400 flex items-center justify-center shrink-0">
+        <div className="relative p-5 sm:p-6 rounded-3xl studio-glass flex flex-col md:flex-row items-start md:items-center justify-between gap-5">
+          <CrosshairCorners />
+          <div className="flex items-start sm:items-center gap-3.5 relative z-10">
+            <div className="w-10 h-10 rounded-2xl bg-[#f3f2ee]/[0.06] border border-[#f3f2ee]/12 text-[#7dd3fc] flex items-center justify-center shrink-0">
               <Bug className="w-4 h-4" />
             </div>
             <div>
-              <p className="font-semibold text-white text-sm flex items-center gap-2">
-                <span>Encountered an error or want a tool improved?</span>
-                <span className="hidden sm:inline-block px-2 py-0.5 rounded-full bg-cyan-500/10 text-cyan-400 text-[10px] font-mono uppercase">
-                  Fast Fixes
+              <p className="font-semibold text-[#f3f2ee] text-sm flex items-center gap-2">
+                <span>Encountered an edge case or want a tool refined?</span>
+                <span className="hidden sm:inline-block px-2.5 py-0.5 rounded-[100px] bg-[#f3f2ee]/[0.06] border border-[#f3f2ee]/12 text-[#7dd3fc] text-[10px] font-mono-studio uppercase tracking-wider">
+                  Direct Channel
                 </span>
               </p>
-              <p className="text-xs text-slate-400 mt-0.5">
-                Report bugs, compression quality issues, or request fixes directly to the developer:
+              <p className="text-xs text-[#9395a0] mt-0.5">
+                Send bug reports, compression feedback, or format requests straight to the maintainer:
               </p>
             </div>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2.5 shrink-0 w-full md:w-auto">
-            {/* Email display and copy */}
-            <div className="flex items-center gap-2 px-3 py-1.5 rounded-xl bg-slate-950 border border-white/10 text-xs">
-              <Mail className="w-3.5 h-3.5 text-cyan-400" />
+          <div className="flex flex-wrap items-center gap-2.5 shrink-0 w-full md:w-auto relative z-10">
+            <div className="flex items-center gap-2 px-3.5 py-2 rounded-[100px] bg-[#060609]/80 border border-[#f3f2ee]/12 text-xs">
+              <Mail className="w-3.5 h-3.5 text-[#7dd3fc]" />
               <a
                 href={`mailto:${DEVELOPER_EMAIL}`}
-                className="font-mono text-cyan-300 hover:text-cyan-200 transition font-medium select-all"
+                className="font-mono-studio text-[#f3f2ee] hover:text-[#7dd3fc] transition font-medium select-all"
               >
                 {DEVELOPER_EMAIL}
               </a>
               <button
                 type="button"
                 onClick={handleCopy}
-                className="p-1 rounded hover:bg-white/10 text-slate-400 hover:text-white transition"
+                className="p-1 rounded-full hover:bg-[#f3f2ee]/10 text-[#9395a0] hover:text-[#f3f2ee] transition cursor-pointer"
                 title="Copy email"
               >
                 {copied ? <Check className="w-3 h-3 text-emerald-400" /> : <Copy className="w-3 h-3" />}
               </button>
             </div>
 
-            {/* Direct Mailto CTA */}
             <a
               href={`mailto:${DEVELOPER_EMAIL}?subject=${encodeURIComponent(
                 '[FileForge Bug Report / Fix Request]'
               )}&body=${encodeURIComponent(
                 'Hi Vignesh,\n\nI want to report an issue / request a fix:\n\nTool / Page:\nIssue description:\n'
               )}`}
-              className="px-3.5 py-1.5 rounded-xl bg-gradient-to-r from-cyan-500 to-blue-600 hover:from-cyan-400 hover:to-blue-500 text-slate-950 font-bold text-xs flex items-center gap-1.5 shadow-md shadow-cyan-500/10 transition"
+              className="px-4 py-2 rounded-[100px] bg-[#f3f2ee] hover:bg-[#7dd3fc] text-[#060609] font-semibold text-xs flex items-center gap-1.5 transition-colors duration-300"
             >
-              <MessageSquare className="w-3.5 h-3.5 text-slate-950" />
+              <MessageSquare className="w-3.5 h-3.5" />
               <span>Email Report</span>
             </a>
           </div>
         </div>
 
-        {/* Main Footer Links & Info */}
-        <div className="flex flex-col sm:flex-row items-center justify-between gap-4 pt-2">
-          {/* Brand */}
-          <div className="flex items-center gap-2.5 text-slate-400">
+        {/* Main Footer Links & Telemetry */}
+        <div className="flex flex-col sm:flex-row items-center justify-between gap-4 pt-2 border-t border-[#f3f2ee]/10">
+          <div className="flex items-center gap-2.5 text-[#9395a0]">
             <BrandLogo size={22} glow={false} />
-            <span className="font-semibold text-white">FileForge Pro</span>
-            <span>&mdash; {TOOLS.length} Private Local-First Tools</span>
+            <span className="font-display font-semibold text-[#f3f2ee]">FileForge Studio</span>
+            <span className="font-mono-studio text-[11px]">&mdash; {TOOLS.length} Client-Side Tools</span>
           </div>
 
-          {/* Minimal Navigation */}
-          <div className="flex items-center gap-4 text-slate-400">
-            <Link
-              href="/#ai"
-              onClick={() => window.dispatchEvent(new CustomEvent('fileforge:category', { detail: 'ai' }))}
-              className="hover:text-white transition"
-            >
-              AI &amp; OCR
-            </Link>
-            <Link
-              href="/#pdf"
-              onClick={() => window.dispatchEvent(new CustomEvent('fileforge:category', { detail: 'pdf' }))}
-              className="hover:text-white transition"
-            >
-              PDF
-            </Link>
-            <Link
-              href="/#image"
-              onClick={() => window.dispatchEvent(new CustomEvent('fileforge:category', { detail: 'image' }))}
-              className="hover:text-white transition"
-            >
-              Image
-            </Link>
-            <Link
-              href="/#document"
-              onClick={() => window.dispatchEvent(new CustomEvent('fileforge:category', { detail: 'document' }))}
-              className="hover:text-white transition"
-            >
-              Office
-            </Link>
-            <Link
-              href="/#utility"
-              onClick={() => window.dispatchEvent(new CustomEvent('fileforge:category', { detail: 'utility' }))}
-              className="hover:text-white transition"
-            >
-              Security
-            </Link>
+          <div className="flex flex-wrap items-center justify-center gap-1.5 text-[#d8d7d0]">
+            {[
+              { id: 'ai', label: 'AI & OCR' },
+              { id: 'pdf', label: 'PDF' },
+              { id: 'image', label: 'Image' },
+              { id: 'document', label: 'Office' },
+              { id: 'utility', label: 'Security' },
+            ].map((item) => (
+              <Link
+                key={item.id}
+                href={`/#${item.id}`}
+                onClick={() => window.dispatchEvent(new CustomEvent('fileforge:category', { detail: item.id }))}
+                className="px-3 py-1 rounded-[100px] hover:bg-[#f3f2ee] hover:text-[#060609] transition-colors duration-200"
+              >
+                {item.label}
+              </Link>
+            ))}
           </div>
 
-          {/* Privacy Pill */}
-          <div className="flex items-center gap-1.5 text-emerald-400 font-medium">
+          <div className="flex items-center gap-1.5 text-emerald-400 font-mono-studio text-[11px]">
             <ShieldCheck className="w-3.5 h-3.5" />
-            <span>Zero Server Uploads &bull; 100% Private</span>
+            <span>ZERO UPLOADS • 100% PRIVATE</span>
           </div>
         </div>
       </div>
