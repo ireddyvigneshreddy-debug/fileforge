@@ -307,7 +307,7 @@ const ASTRA_HALO_FRAGMENT_SHADER = /* glsl */ `
     float r = length(p);
     if (r >= 1.0) discard;
 
-    float angle = atan(p.y, p.x);
+    float angle = r > 0.0001 ? atan(p.y, p.x) : 0.0;
     float shimmer = 0.88 + 0.12 * sin(angle * 3.0 + uPhase * 0.9) * cos(angle * 2.0 - uPhase * 0.6);
 
     float corona = exp(-r * r * 4.4) * smoothstep(1.0, 0.15, r) * shimmer;
@@ -404,6 +404,8 @@ const AstraLiveRig: React.FC<{ worldRef: React.MutableRefObject<SpatialWorldStat
   const coreMeshRef = useRef<THREE.Mesh>(null);
   const haloMeshRef = useRef<THREE.Mesh>(null);
   const starsRef = useRef<THREE.Points>(null);
+
+  const hasSeededRef = useRef(false);
 
   const smooth = useRef({
     ndcX: 0,
@@ -591,6 +593,32 @@ const AstraLiveRig: React.FC<{ worldRef: React.MutableRefObject<SpatialWorldStat
     const dt = Math.min(delta, 0.05);
     const w = worldRef.current;
     const s = smooth.current;
+
+    // Seed initial state on frame 0 so direct /tools/[slug] or light-mode loads never flash
+    if (!hasSeededRef.current) {
+      hasSeededRef.current = true;
+      const initModule: SpatialModule =
+        w.mode === 'tool'
+          ? w.activeModule === 'hero'
+            ? 'pdf'
+            : w.activeModule
+          : w.hoveredModule || w.activeModule;
+      const initPalette = MODULE_PALETTES[initModule];
+
+      s.ndcX = w.ndcX;
+      s.ndcY = w.ndcY;
+      s.scroll = w.scrollProgress;
+      s.workspaceMix = w.mode === 'tool' ? 1 : 0;
+      const initScrollT = Math.min(1, Math.max(0, (s.scroll - 0.02) / 0.16));
+      const initScrollFade = 1 - initScrollT * initScrollT * (3 - 2 * initScrollT);
+      s.corePresence = initScrollFade * (1 - s.workspaceMix);
+      s.waveSpeed = initPalette.waveSpeed;
+
+      bgColor.set(w.isDark ? initPalette.fogDark : initPalette.fogLight);
+      midColor.set(w.isDark ? initPalette.midDark : initPalette.midLight);
+      primaryColor.set(initPalette.primary);
+      secondaryColor.set(initPalette.secondary);
+    }
 
     // 1. Damp cursor, scroll, drag, and processing activity
     const ptrEase = 1 - Math.exp(-6.0 * dt);
