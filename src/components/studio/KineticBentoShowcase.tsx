@@ -251,7 +251,7 @@ export const KineticBentoShowcase: React.FC = () => {
                 onClick={() => setForensicMode(mode.id)}
                 className={`py-1.5 px-2.5 rounded-[100px] transition-all cursor-pointer ${
                   forensicMode === mode.id
-                    ? 'bg-[#f3f2ee] text-[#060609] font-semibold'
+                    ? 'studio-pill-active bg-[#f3f2ee] text-[#060609] font-semibold'
                     : 'text-[#9395a0] hover:text-[#f3f2ee]'
                 }`}
               >
@@ -261,7 +261,7 @@ export const KineticBentoShowcase: React.FC = () => {
           </div>
 
           {/* Live Inspection Viewport */}
-          <div className="relative z-10 h-44 rounded-2xl border border-[#f3f2ee]/12 bg-[#050609] p-4 overflow-hidden flex flex-col justify-between">
+          <div className="relative z-10 min-h-44 rounded-2xl border border-[#f3f2ee]/12 bg-[#050609] p-4 overflow-hidden flex flex-col justify-between gap-3">
             <div
               aria-hidden="true"
               className="pointer-events-none absolute left-2 right-2 top-0 h-[2px] bg-gradient-to-r from-transparent via-[#7dd3fc] to-transparent shadow-[0_0_12px_rgba(125,211,252,0.9)] animate-scan-beam"

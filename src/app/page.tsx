@@ -100,6 +100,14 @@ export default function HomePage() {
     };
   }, [scrollTo]);
 
+  const selectCategory = (cat: ToolCategory | 'all') => {
+    setSelectedCategory(cat);
+    if (typeof window !== 'undefined') {
+      const nextHash = cat === 'all' ? '#catalog' : `#${cat}`;
+      window.history.replaceState(null, '', nextHash);
+    }
+  };
+
   const toggleFavorite = (slug: string, e: React.MouseEvent) => {
     e.preventDefault();
     e.stopPropagation();
@@ -251,28 +259,25 @@ export default function HomePage() {
       {/* ================================================================= */}
       <section
         data-spatial-section="hero"
-        className="relative min-h-[calc(100vh-4rem)] flex flex-col justify-between pt-8 sm:pt-12 pb-0 overflow-hidden border-b border-[#f3f2ee]/10 bg-transparent text-[#f3f2ee]"
+        className="relative min-h-[calc(100vh-4rem)] flex flex-col justify-between pt-8 sm:pt-12 pb-0 border-b border-[#f3f2ee]/10 bg-transparent text-[#f3f2ee]"
       >
-        {/* Subtle Editorial Scrim over Root Persistent 3D World */}
-        <div
-          aria-hidden="true"
-          className="absolute inset-0 z-0 pointer-events-none bg-gradient-to-b from-[#060609]/20 via-transparent to-[#060609]/50"
-        />
+        {/* Clipped Decorative Backdrop Layer (keeps search flyout unclipped) */}
+        <div aria-hidden="true" className="pointer-events-none absolute inset-0 overflow-hidden z-0">
+          {/* Subtle Editorial Scrim over Root Persistent 3D World */}
+          <div className="absolute inset-0 bg-gradient-to-b from-[#060609]/20 via-transparent to-[#060609]/50" />
 
-        {/* Living Breathing Prism Aura + Orbital Rings behind Split Seam */}
-        <div
-          aria-hidden="true"
-          className="pointer-events-none absolute left-[58%] top-[46%] w-[min(90vw,680px)] h-[min(90vw,680px)] -translate-x-1/2 -translate-y-1/2 z-0"
-        >
-          <div className="absolute left-1/2 top-1/2 w-full h-full rounded-full bg-[radial-gradient(circle,rgba(125,211,252,0.16)_0%,rgba(165,180,252,0.08)_42%,transparent_72%)] blur-2xl animate-aura-breathe" />
-          <div className="absolute inset-10 rounded-full border border-[#7dd3fc]/10 border-dashed animate-orbit-slow" />
-          <div className="absolute inset-24 rounded-full border border-[#a5b4fc]/10 animate-orbit-reverse" />
+          {/* Living Breathing Prism Aura + Orbital Rings behind Split Seam */}
+          <div className="absolute left-[58%] top-[46%] w-[min(90vw,680px)] h-[min(90vw,680px)] -translate-x-1/2 -translate-y-1/2">
+            <div className="absolute left-1/2 top-1/2 w-full h-full rounded-full bg-[radial-gradient(circle,rgba(125,211,252,0.16)_0%,rgba(165,180,252,0.08)_42%,transparent_72%)] blur-2xl animate-aura-breathe" />
+            <div className="absolute inset-10 rounded-full border border-[#7dd3fc]/10 border-dashed animate-orbit-slow" />
+            <div className="absolute inset-24 rounded-full border border-[#a5b4fc]/10 animate-orbit-reverse" />
+          </div>
         </div>
 
         <div aria-hidden="true" className="h-1" />
 
         {/* Asymmetric 12-Col Split Hero */}
-        <div className="relative z-10 max-w-7xl mx-auto w-full px-4 sm:px-6 lg:px-8 my-auto py-8 lg:py-12">
+        <div className="relative z-20 max-w-7xl mx-auto w-full px-4 sm:px-6 lg:px-8 my-auto py-8 lg:py-12">
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 lg:gap-10 items-center">
             {/* LEFT 7 COLS: Editorial Typography, CTAs & Command Search */}
             <div className="lg:col-span-7 text-center lg:text-left space-y-6">
@@ -614,10 +619,10 @@ export default function HomePage() {
                   <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5 scrollbar-none w-full">
                     <button
                       type="button"
-                      onClick={() => setSelectedCategory('all')}
+                      onClick={() => selectCategory('all')}
                       className={`px-4 py-1.5 rounded-[100px] text-xs font-semibold transition-all duration-250 shrink-0 cursor-pointer ${
                         selectedCategory === 'all'
-                          ? 'bg-[#f3f2ee] text-[#060609]'
+                          ? 'studio-pill-active bg-[#f3f2ee] text-[#060609]'
                           : 'bg-[#f3f2ee]/[0.05] border border-[#f3f2ee]/10 text-[#d8d7d0] hover:text-[#f3f2ee]'
                       }`}
                     >
@@ -631,10 +636,10 @@ export default function HomePage() {
                         <button
                           type="button"
                           key={cat.id}
-                          onClick={() => setSelectedCategory(cat.id)}
+                          onClick={() => selectCategory(cat.id)}
                           className={`px-4 py-1.5 rounded-[100px] text-xs font-semibold transition-all duration-250 shrink-0 flex items-center gap-1.5 cursor-pointer ${
                             selectedCategory === cat.id
-                              ? 'bg-[#f3f2ee] text-[#060609]'
+                              ? 'studio-pill-active bg-[#f3f2ee] text-[#060609]'
                               : 'bg-[#f3f2ee]/[0.05] border border-[#f3f2ee]/10 text-[#d8d7d0] hover:text-[#f3f2ee]'
                           }`}
                         >
@@ -666,10 +671,10 @@ export default function HomePage() {
                       <div className="space-y-1">
                         <button
                           type="button"
-                          onClick={() => setSelectedCategory('all')}
+                          onClick={() => selectCategory('all')}
                           className={`w-full px-3.5 py-2.5 rounded-2xl text-xs font-semibold flex items-center justify-between transition-all cursor-pointer ${
                             selectedCategory === 'all'
-                              ? 'bg-[#f3f2ee] text-[#060609]'
+                              ? 'studio-pill-active bg-[#f3f2ee] text-[#060609]'
                               : 'text-[#d8d7d0] hover:bg-[#f3f2ee]/[0.06] hover:text-[#f3f2ee]'
                           }`}
                         >
@@ -690,10 +695,10 @@ export default function HomePage() {
                             <button
                               type="button"
                               key={cat.id}
-                              onClick={() => setSelectedCategory(cat.id)}
+                              onClick={() => selectCategory(cat.id)}
                               className={`w-full px-3.5 py-2.5 rounded-2xl text-xs font-semibold flex items-center justify-between transition-all cursor-pointer ${
                                 isSelected
-                                  ? 'bg-[#f3f2ee] text-[#060609]'
+                                  ? 'studio-pill-active bg-[#f3f2ee] text-[#060609]'
                                   : 'text-[#d8d7d0] hover:bg-[#f3f2ee]/[0.06] hover:text-[#f3f2ee]'
                               }`}
                             >

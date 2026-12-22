@@ -478,24 +478,26 @@ body {
   animation: signal-flow 2.4s cubic-bezier(0.4, 0, 0.2, 1) infinite;
 }
 
-/* Architectural Bento Surface */
-.bento-cell {
-  background: rgba(11, 12, 17, 0.82);
-  border: 1px solid rgba(243, 242, 238, 0.12);
-  backdrop-filter: blur(18px);
-  -webkit-backdrop-filter: blur(18px);
-  box-shadow:
-    0 24px 60px -24px rgba(0, 0, 0, 0.88),
-    inset 0 1px 0 0 rgba(243, 242, 238, 0.08);
-  transition: border-color 0.28s ease, box-shadow 0.3s ease, background-color 0.28s ease;
-}
+/* Architectural Bento Surface (layered so Tailwind utilities can override border/bg on drag-over) */
+@layer components {
+  .bento-cell {
+    background: rgba(11, 12, 17, 0.82);
+    border: 1px solid rgba(243, 242, 238, 0.12);
+    backdrop-filter: blur(18px);
+    -webkit-backdrop-filter: blur(18px);
+    box-shadow:
+      0 24px 60px -24px rgba(0, 0, 0, 0.88),
+      inset 0 1px 0 0 rgba(243, 242, 238, 0.08);
+    transition: border-color 0.28s ease, box-shadow 0.3s ease, background-color 0.28s ease;
+  }
 
-.bento-cell:hover {
-  border-color: rgba(125, 211, 252, 0.42);
-  box-shadow:
-    0 28px 68px -22px rgba(0, 0, 0, 0.94),
-    0 0 28px -12px rgba(125, 211, 252, 0.18),
-    inset 0 1px 0 0 rgba(243, 242, 238, 0.14);
+  .bento-cell:hover {
+    border-color: rgba(125, 211, 252, 0.42);
+    box-shadow:
+      0 28px 68px -22px rgba(0, 0, 0, 0.94),
+      0 0 28px -12px rgba(125, 211, 252, 0.18),
+      inset 0 1px 0 0 rgba(243, 242, 238, 0.14);
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -565,6 +567,20 @@ html:not(.dark) .text-\[\#9395a0\] {
   color: #4b4e5a !important;
 }
 
+html:not(.dark) .text-\[\#d8d7d0\],
+html:not(.dark) .text-\[\#d8d7d0\]\/85 {
+  color: #262934 !important;
+}
+
+html:not(.dark) .studio-pill-active {
+  background-color: #09090d !important;
+  color: #f3f2ee !important;
+  border-color: #09090d !important;
+}
+html:not(.dark) .studio-pill-active * {
+  color: #f3f2ee !important;
+}
+
 html:not(.dark) .text-emerald-300,
 html:not(.dark) .text-emerald-200 {
   color: #047857 !important;
@@ -588,9 +604,14 @@ html:not(.dark) .text-\[\#a5b4fc\] {
   color: #4338ca !important;
 }
 
-html:not(.dark) .bento-dark-canvas,
-html:not(.dark) .bento-dark-canvas * {
-  color: #f3f2ee;
+html:not(.dark) .bento-dark-canvas {
+  color: #f3f2ee !important;
+}
+html:not(.dark) .bento-dark-canvas .text-\[\#f3f2ee\] {
+  color: #f3f2ee !important;
+}
+html:not(.dark) .bento-dark-canvas .text-\[\#d8d7d0\] {
+  color: #d8d7d0 !important;
 }
 html:not(.dark) .bento-dark-canvas .text-emerald-300 {
   color: #6ee7b7 !important;
@@ -603,6 +624,10 @@ html:not(.dark) .bento-dark-canvas .text-\[\#7dd3fc\] {
 }
 html:not(.dark) .bento-dark-canvas .text-\[\#9395a0\] {
   color: #9395a0 !important;
+}
+html:not(.dark) .bento-dark-canvas .text-\[\#060609\],
+html:not(.dark) .bento-dark-canvas .text-\[\#060609\] * {
+  color: #060609 !important;
 }
 
 html:not(.dark) .gradient-text {

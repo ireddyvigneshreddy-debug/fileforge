@@ -235,14 +235,14 @@ export const DualPaneWorkspace: React.FC<DualPaneWorkspaceProps> = ({
                 href={`/tools/${tool.slug}`}
                 className={`relative p-2.5 rounded-2xl flex items-center justify-between text-xs transition group ${
                   isActive
-                    ? 'bg-[#f3f2ee] text-[#060609] font-semibold shadow-[0_8px_24px_-10px_rgba(125,211,252,0.5)]'
+                    ? 'studio-pill-active bg-[#f3f2ee] text-[#060609] font-semibold shadow-[0_8px_24px_-10px_rgba(125,211,252,0.5)]'
                     : 'text-[#d8d7d0] hover:bg-[#f3f2ee]/[0.06] hover:text-[#f3f2ee]'
                 }`}
               >
                 {isActive && (
                   <span
                     aria-hidden="true"
-                    className="absolute left-1 top-2 bottom-2 w-[3px] rounded-full bg-[#060609]"
+                    className="absolute left-1 top-2 bottom-2 w-[3px] rounded-full bg-[#7dd3fc]"
                   />
                 )}
                 <div className={`flex items-center gap-2.5 truncate ${isActive ? 'pl-1.5' : ''}`}>
@@ -319,7 +319,7 @@ export const DualPaneWorkspace: React.FC<DualPaneWorkspaceProps> = ({
             onClick={() => setActiveTab('tools')}
             className={`px-4 py-2 rounded-[100px] font-semibold transition flex items-center gap-2 shrink-0 cursor-pointer ${
               activeTab === 'tools'
-                ? 'bg-[#f3f2ee] text-[#060609]'
+                ? 'studio-pill-active bg-[#f3f2ee] text-[#060609]'
                 : 'text-[#9395a0] hover:text-[#f3f2ee] hover:bg-[#f3f2ee]/[0.06]'
             }`}
           >
@@ -333,7 +333,7 @@ export const DualPaneWorkspace: React.FC<DualPaneWorkspaceProps> = ({
             onClick={() => setActiveTab('pipeline')}
             className={`px-4 py-2 rounded-[100px] font-semibold transition flex items-center gap-2 shrink-0 cursor-pointer ${
               activeTab === 'pipeline'
-                ? 'bg-[#f3f2ee] text-[#060609]'
+                ? 'studio-pill-active bg-[#f3f2ee] text-[#060609]'
                 : 'text-[#9395a0] hover:text-[#f3f2ee] hover:bg-[#f3f2ee]/[0.06]'
             }`}
           >
@@ -346,7 +346,7 @@ export const DualPaneWorkspace: React.FC<DualPaneWorkspaceProps> = ({
             onClick={() => setActiveTab('ocr')}
             className={`px-4 py-2 rounded-[100px] font-semibold transition flex items-center gap-2 shrink-0 cursor-pointer ${
               activeTab === 'ocr'
-                ? 'bg-[#f3f2ee] text-[#060609]'
+                ? 'studio-pill-active bg-[#f3f2ee] text-[#060609]'
                 : 'text-[#9395a0] hover:text-[#f3f2ee] hover:bg-[#f3f2ee]/[0.06]'
             }`}
           >
