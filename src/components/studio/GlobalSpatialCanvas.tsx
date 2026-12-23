@@ -6,7 +6,7 @@ import { Canvas, useFrame } from '@react-three/fiber';
 import { MODULE_PALETTES, SpatialModule, SpatialWorldState } from './spatial-world-types';
 
 // ============================================================================
-// SHARED COMPACT 3D SIMPLEX NOISE + RAZOR-CLEAR "6" SPIRAL PARAMETRIC PATH
+// SHARED COMPACT 3D SIMPLEX NOISE + KEPLERIAN DIFFERENTIAL "6" SPIRAL PATH
 // ============================================================================
 const GLSL_NOISE_3D = /* glsl */ `
   vec3 mod289(vec3 x) { return x - floor(x * (1.0 / 289.0)) * 289.0; }
@@ -75,7 +75,7 @@ const GLSL_NOISE_3D = /* glsl */ `
   }
 `;
 
-// Parametric GPT-6 Astra "6" spiral spine: tight luminous inner coil -> sweeping upper arch
+// Parametric GPT-6 Astra "6" spiral spine with Keplerian differential motion
 const GLSL_ASTRA_SPIRAL_PATH = /* glsl */ `
   vec3 evalAstraSpiral(
     float t,
@@ -83,21 +83,27 @@ const GLSL_ASTRA_SPIRAL_PATH = /* glsl */ `
     float crossOffset,
     float alongOffset,
     float phase,
+    float spinAngle,
+    float spinShear,
     float spiralPresence,
     float scroll
   ) {
-    // Slow cinematic orbital rotation
-    float spin = -phase * 0.024;
-    float theta = 0.72 + (1.0 - t) * 11.2 + arm * 3.14159265 + spin + alongOffset * (0.025 + t * 0.04);
+    // Keplerian differential angular velocity: inner coils orbit noticeably faster than outer arch
+    float localOmega = mix(0.11, 0.018, pow(t, 0.65));
+    float differentialTwist = sin(phase * 0.28 + t * 2.2) * localOmega * 0.85 + spinShear * localOmega * 1.4;
+    float spin = -phase * 0.022 + spinAngle + differentialTwist;
 
-    // Tight inner coil spiraling out into a bold sweeping upper "6" arch
-    float radius = 0.02 + pow(t, 1.42) * 3.28;
+    // 14.2 rad winding creates cleanly separated coils sweeping into the upper "6" arch
+    float theta = 0.68 + (1.0 - t) * 14.2 + arm * 3.14159265 + spin + alongOffset * (0.022 + t * 0.036);
 
-    // Razor-tight cross-arm width so neighboring coils stay separated by pitch-black gaps
-    float crossAmp = 0.018 + pow(t, 1.05) * 0.068;
+    // Tight bright inner coil expanding smoothly into the outer arch
+    float radius = 0.02 + pow(t, 1.44) * 3.32;
+
+    // Razor-tight cross-arm scatter keeps wide pitch-black gaps between coils
+    float crossAmp = 0.015 + pow(t, 1.05) * 0.058;
     radius += crossOffset * crossAmp;
 
-    // Smoothly expand outward when scrolling down or entering tool workspaces
+    // Expand smoothly on scroll or tool workspace entry
     float expand = 1.0 + (1.0 - spiralPresence) * 1.2 + scroll * 0.45;
     radius *= expand;
 
@@ -110,10 +116,10 @@ const GLSL_ASTRA_SPIRAL_PATH = /* glsl */ `
       zDepth
     );
 
-    // Minimal organic curl so filaments stay razor-clean without blurring inter-arm gaps
-    float turbAmp = (0.012 + t * 0.035) * expand;
-    float nx = snoise(vec3(basePos.xy * 0.95, t * 1.7 - phase * 0.035));
-    float ny = snoise(vec3(basePos.xy * 0.95 + vec2(5.7, -3.9), t * 1.7 - phase * 0.035));
+    // Minimal organic curl preserves razor-clean coil separation
+    float turbAmp = (0.01 + t * 0.03) * expand;
+    float nx = snoise(vec3(basePos.xy * 0.95, t * 1.6 - phase * 0.035));
+    float ny = snoise(vec3(basePos.xy * 0.95 + vec2(5.7, -3.9), t * 1.6 - phase * 0.035));
     basePos.xy += vec2(nx, ny) * turbAmp;
 
     return basePos;
@@ -159,13 +165,13 @@ const ASTRA_VOID_FRAGMENT_SHADER = /* glsl */ `
 
     vec3 col = uBgColor;
     if (uIsDark > 0.5) {
-      // Pure obsidian pitch-black (#000000 -> #020307) with ultra-tight sub-1% nucleus trace
-      float radialVignette = smoothstep(0.25, 1.3, length(centered));
+      // Pure obsidian pitch-black (#000000 -> #010205) with zero wide fog wash
+      float radialVignette = smoothstep(0.28, 1.32, length(centered));
       col = mix(uVoidCenter, uVoidEdge, radialVignette);
 
       float coreDist = length(centered - nucleusPos);
-      float nucleusGlow = exp(-coreDist * coreDist * 95.0) * uSpiralPresence * (1.0 - uWorkspaceMix * 0.85);
-      col += vec3(0.55, 0.78, 1.0) * nucleusGlow * 0.008;
+      float nucleusGlow = exp(-coreDist * coreDist * 110.0) * uSpiralPresence * (1.0 - uWorkspaceMix * 0.85);
+      col += vec3(0.55, 0.78, 1.0) * nucleusGlow * 0.005;
     } else {
       float edgeMask = smoothstep(0.32, 1.15, length(centered));
       float wisp = snoise(vec3(centered * 1.8, uPhase * 0.06)) * 0.5 + 0.5;
@@ -185,7 +191,7 @@ const ASTRA_VOID_FRAGMENT_SHADER = /* glsl */ `
 `;
 
 // ============================================================================
-// LAYER 2: COMPACT PHOTOGRAPHIC WHITE-HOT GALACTIC CORE
+// LAYER 2: COMPACT WHITE-HOT GALACTIC CORE
 // ============================================================================
 const ASTRA_CORE_VERTEX_SHADER = /* glsl */ `
   uniform float uSpiralPresence;
@@ -194,9 +200,9 @@ const ASTRA_CORE_VERTEX_SHADER = /* glsl */ `
 
   void main() {
     vUv = uv;
-    // Compact billboard anchored at spiral nucleus (0, -0.58, 0.437)
+    // Compact crisp core anchored at spiral nucleus (0, -0.58, 0.437)
     vec4 mvCenter = modelViewMatrix * vec4(0.0, -0.58, 0.437, 1.0);
-    float scale = 1.24 * (1.0 + (1.0 - uSpiralPresence) * 0.35);
+    float scale = 1.12 * (1.0 + (1.0 - uSpiralPresence) * 0.35);
     mvCenter.xy += position.xy * scale;
     gl_Position = projectionMatrix * mvCenter;
   }
@@ -217,18 +223,17 @@ const ASTRA_CORE_FRAGMENT_SHADER = /* glsl */ `
     float r = length(p);
     if (r >= 1.0) discard;
 
-    // Zero hard edge near quad boundary
     float edgeGuard = 1.0 - smoothstep(0.55, 1.0, r);
 
-    // Compact white-hot spherical core + tight ice-blue transition (no wide spotlight haze)
-    float whiteHot = exp(-r * r * 58.0) * 1.15;
-    float innerBulge = exp(-r * r * 14.0) * 0.48;
-    float midGlow = exp(-r * r * 5.8) * 0.075;
+    // Compact white-hot center + tight ice-blue transition
+    float whiteHot = exp(-r * r * 62.0) * 1.18;
+    float innerBulge = exp(-r * r * 15.0) * 0.45;
+    float midGlow = exp(-r * r * 6.2) * 0.065;
 
-    vec3 iceTint = mix(uIceBlue, uColorPrimary, 0.06);
+    vec3 iceTint = mix(uIceBlue, uColorPrimary, 0.05);
     vec3 col = iceTint * (innerBulge + midGlow) + vec3(1.0) * whiteHot;
 
-    float breathe = 0.96 + 0.04 * sin(uPhase * 0.85);
+    float breathe = 0.96 + 0.04 * sin(uPhase * 0.9);
     float visibility = uSpiralPresence * (1.0 - uWorkspaceMix * 0.88) * edgeGuard * breathe;
 
     if (uIsDark > 0.5) {
@@ -243,66 +248,7 @@ const ASTRA_CORE_FRAGMENT_SHADER = /* glsl */ `
 `;
 
 // ============================================================================
-// LAYER 3: ULTRA-TIGHT LOW-ALPHA ARM CLUSTER BEADS
-// ============================================================================
-const ASTRA_ARM_CLUSTER_VERTEX_SHADER = /* glsl */ `
-  attribute float aArm;
-  attribute float aT;
-  attribute float aCross;
-  attribute float aAlong;
-  attribute float aSize;
-  attribute float aBrightness;
-
-  uniform float uPhase;
-  uniform float uScroll;
-  uniform float uSpiralPresence;
-  uniform float uWorkspaceMix;
-  uniform float uPixelRatio;
-
-  varying float vAlpha;
-
-  ${GLSL_NOISE_3D}
-  ${GLSL_ASTRA_SPIRAL_PATH}
-
-  void main() {
-    float t = fract(aT + uPhase * 0.0055);
-    float armFade = aArm > 0.5 ? (1.0 - smoothstep(0.45, 0.78, t)) : (1.0 - smoothstep(0.88, 1.0, t));
-    float ridgeFade = smoothstep(0.02, 0.09, t) * armFade;
-
-    vec3 pos = evalAstraSpiral(t, aArm, aCross * 0.45, aAlong, uPhase, uSpiralPresence, uScroll);
-
-    vec4 mvPos = modelViewMatrix * vec4(pos, 1.0);
-    gl_Position = projectionMatrix * mvPos;
-
-    float depthDist = max(2.0, -mvPos.z);
-    gl_PointSize = clamp(aSize * uPixelRatio * (14.0 / depthDist), 1.5, 10.0 * uPixelRatio);
-    vAlpha = ridgeFade * aBrightness * uSpiralPresence * (1.0 - uWorkspaceMix * 0.9) * 0.011;
-  }
-`;
-
-const ASTRA_ARM_CLUSTER_FRAGMENT_SHADER = /* glsl */ `
-  uniform vec3 uIceBlue;
-  uniform vec3 uColorPrimary;
-  uniform float uIsDark;
-
-  varying float vAlpha;
-
-  void main() {
-    vec2 uv = gl_PointCoord - vec2(0.5);
-    float d = length(uv) * 2.0;
-    if (d >= 1.0) discard;
-
-    float falloff = exp(-d * d * 6.5) * (1.0 - smoothstep(0.65, 1.0, d));
-    vec3 col = mix(uIceBlue, uColorPrimary, 0.08);
-    float darkScale = mix(0.22, 1.0, uIsDark);
-
-    gl_FragColor = vec4(col, falloff * vAlpha * darkScale);
-    #include <colorspace_fragment>
-  }
-`;
-
-// ============================================================================
-// LAYER 4: HIGH-CONTRAST ASTRO BEADS, MICRO-DUST, FLARES + VELOCITY WAKE/RIPPLE
+// LAYER 3: DIFFERENTIAL SPIRAL STARFIELD + VELOCITY WAKE + SWIRL + RIPPLE
 // ============================================================================
 const ASTRA_STAR_SPIRAL_VERTEX_SHADER = /* glsl */ `
   attribute float aArm;
@@ -318,6 +264,8 @@ const ASTRA_STAR_SPIRAL_VERTEX_SHADER = /* glsl */ `
   attribute float aPhase;
 
   uniform float uPhase;
+  uniform float uSpinAngle;
+  uniform float uSpinShear;
   uniform float uScroll;
   uniform float uSpiralPresence;
   uniform float uWorkspaceMix;
@@ -327,6 +275,7 @@ const ASTRA_STAR_SPIRAL_VERTEX_SHADER = /* glsl */ `
   uniform float uPixelRatio;
   uniform vec2 uPointerWorld;
   uniform vec2 uPointerVel;
+  uniform float uPointerSpeed;
   uniform vec2 uRippleOrigin;
   uniform float uRippleAge;
   uniform float uRippleActive;
@@ -341,17 +290,19 @@ const ASTRA_STAR_SPIRAL_VERTEX_SHADER = /* glsl */ `
   ${GLSL_ASTRA_SPIRAL_PATH}
 
   void main() {
-    float streamSpeed = 0.0055 * (1.0 + uDrag * 0.35 + uProc * 0.65);
-    float t = aSpike > 0.5 ? aT : fract(aT + uPhase * streamSpeed);
+    float streamSpeed = 0.0085 * (1.0 + uDrag * 0.35 + uProc * 0.65);
+    // Nonlinear Keplerian flow along spiral: inner stars visibly orbit faster around core than outer arch
+    float u = fract(aT + (uPhase + uSpinAngle * 1.8) * streamSpeed);
+    float t = aSpike > 0.5 ? aT : pow(u, 0.64);
 
     vec3 pos;
     float tailFade = 1.0;
 
     if (aBulge > 0.5) {
-      // Compact sparkling star cluster tightly inside the galactic core
-      float spin = -uPhase * 0.02;
-      float c = cos(spin);
-      float s = sin(spin);
+      // Compact sparkling star cluster orbiting briskly inside the galactic core
+      float coreSpin = -uPhase * 0.085 + uSpinAngle * 1.6;
+      float c = cos(coreSpin);
+      float s = sin(coreSpin);
       vec3 dir = vec3(
         aBulgeDir.x * c - aBulgeDir.y * s,
         aBulgeDir.x * s + aBulgeDir.y * c,
@@ -361,32 +312,42 @@ const ASTRA_STAR_SPIRAL_VERTEX_SHADER = /* glsl */ `
       pos = vec3(0.0, -0.58, 0.437) + dir * expand;
       tailFade = 1.0;
     } else {
-      // Main "6" arm keeps full visibility up to t=0.96; companion arm complements inner coil cleanly
+      // Main "6" arm keeps full luminosity up to t=0.96; companion arm complements inner coil cleanly
       float armFade = aArm > 0.5
-        ? (1.0 - smoothstep(0.55, 0.82, t))
+        ? (1.0 - smoothstep(0.52, 0.8, t))
         : (1.0 - smoothstep(0.955, 1.0, t));
       tailFade = smoothstep(0.0, 0.03, t) * armFade;
-      pos = evalAstraSpiral(t, aArm, aCross, aAlong, uPhase, uSpiralPresence, uScroll);
+      pos = evalAstraSpiral(
+        t,
+        aArm,
+        aCross,
+        aAlong,
+        uPhase,
+        uSpinAngle,
+        uSpinShear,
+        uSpiralPresence,
+        uScroll
+      );
       pos.z += sin(aPhase * 6.2831 + t * 4.2) * 0.08;
     }
 
-    // 1) Fluid cursor velocity wake + gentle magnetic hover deflection
+    // 1) Velocity-driven directional wake + generous tangential gravity swirl around cursor
     vec2 toCursor = pos.xy - uPointerWorld;
     float cDist = length(toCursor);
-    float wakeRadius = exp(-cDist * cDist * 0.38);
-    float pointerSpeed = clamp(length(uPointerVel), 0.0, 2.4);
+    float wakeRadius = exp(-cDist * cDist * 0.25);
 
-    vec2 velDir = pointerSpeed > 0.005 ? uPointerVel / pointerSpeed : vec2(0.0);
+    vec2 velDir = uPointerSpeed > 0.005 ? uPointerVel / uPointerSpeed : vec2(0.0);
     vec2 velPerp = vec2(-velDir.y, velDir.x);
     float sideSign = dot(toCursor, velPerp);
-    vec2 wakeDisp = (uPointerVel * 0.34 + velPerp * sideSign * pointerSpeed * 0.2) * wakeRadius;
+    vec2 wakeDisp = (uPointerVel * 0.24 + velPerp * sideSign * uPointerSpeed * 0.14) * wakeRadius;
 
     vec2 radialDir = cDist > 0.001 ? toCursor / cDist : vec2(0.0);
     vec2 swirlDir = vec2(-radialDir.y, radialDir.x);
-    vec2 hoverDisp = (radialDir * 0.14 + swirlDir * 0.22) * wakeRadius * (0.38 + uRipple * 0.32);
+    vec2 gravitySwirl = swirlDir * wakeRadius * (0.32 + uPointerSpeed * 0.24 + uRipple * 0.22);
+    vec2 radialPush = radialDir * wakeRadius * (0.1 + uPointerSpeed * 0.08);
 
-    pos.xy += wakeDisp + hoverDisp;
-    pos.z += wakeRadius * (0.24 + pointerSpeed * 0.22);
+    pos.xy += wakeDisp + gravitySwirl + radialPush;
+    pos.z += wakeRadius * (0.22 + uPointerSpeed * 0.2);
 
     // 2) Expanding click/tap ripple shockwave across spiral coils
     float waveR = uRippleAge * 3.8;
@@ -395,23 +356,19 @@ const ASTRA_STAR_SPIRAL_VERTEX_SHADER = /* glsl */ `
     float waveEnv = exp(-uRippleAge * 1.35) * step(0.0, 2.4 - uRippleAge) * uRippleActive;
     float clickWave = exp(-ringDist * ringDist * 4.8) * waveEnv;
     vec2 clickDir = distToClick > 0.001 ? (pos.xy - uRippleOrigin) / distToClick : vec2(0.0);
-    pos.xy += clickDir * clickWave * 0.24;
+    pos.xy += clickDir * clickWave * 0.26;
     pos.z += clickWave * 0.36;
 
     vec4 mvPos = modelViewMatrix * vec4(pos, 1.0);
     gl_Position = projectionMatrix * mvPos;
 
     float depthDist = max(2.0, -mvPos.z);
-    float twinkle = 0.85 + 0.15 * sin(uPhase * 2.4 + aPhase * 6.2831);
+    float twinkle = 0.85 + 0.15 * sin(uPhase * 2.5 + aPhase * 6.2831);
 
     float isNucleus = aBulge > 0.5 ? 1.0 : (1.0 - smoothstep(0.0, 0.08, t));
     float modeScale = mix(0.14, 1.0, uSpiralPresence) * (1.0 - uWorkspaceMix * 0.68);
-    float boost =
-      1.0 +
-      uDrag * 0.28 +
-      uProc * 0.35 +
-      wakeRadius * (0.22 + pointerSpeed * 0.24) +
-      clickWave * 0.65;
+    float speedBloom = wakeRadius * (0.18 + uPointerSpeed * 0.22);
+    float boost = 1.0 + uDrag * 0.28 + uProc * 0.35 + speedBloom + clickWave * 0.68;
 
     float spikeScale = aSpike > 0.5 ? 5.6 : 1.0;
     float pxSize =
@@ -419,7 +376,7 @@ const ASTRA_STAR_SPIRAL_VERTEX_SHADER = /* glsl */ `
       spikeScale *
       uPixelRatio *
       (16.5 / depthDist) *
-      (1.0 + wakeRadius * (0.14 + pointerSpeed * 0.12) + clickWave * 0.42);
+      (1.0 + wakeRadius * (0.12 + uPointerSpeed * 0.14) + clickWave * 0.44);
     float maxPx = aSpike > 0.5 ? 46.0 * uPixelRatio : 17.5 * uPixelRatio;
     gl_PointSize = clamp(pxSize, 1.05 * uPixelRatio, maxPx);
 
@@ -496,7 +453,7 @@ const ASTRA_STAR_SPIRAL_FRAGMENT_SHADER = /* glsl */ `
 `;
 
 // ============================================================================
-// LAYER 5: DEEP-SPACE BACKGROUND STARS
+// LAYER 4: MULTI-DEPTH BACKGROUND STARS WITH SLOWER PARALLAX
 // ============================================================================
 const ASTRA_BG_STAR_VERTEX_SHADER = /* glsl */ `
   attribute float aScale;
@@ -507,6 +464,7 @@ const ASTRA_BG_STAR_VERTEX_SHADER = /* glsl */ `
   uniform float uScroll;
   uniform float uWorkspaceMix;
   uniform float uPixelRatio;
+  uniform vec2 uPointerNdc;
 
   varying float vAlpha;
   varying float vTemp;
@@ -514,6 +472,10 @@ const ASTRA_BG_STAR_VERTEX_SHADER = /* glsl */ `
   void main() {
     vec3 pos = position;
     pos.y -= uScroll * 1.25;
+
+    // Slower far-layer depth parallax relative to foreground spiral tilt
+    float parallaxFactor = (0.14 + (-pos.z) * 0.025) * (1.0 - uWorkspaceMix * 0.65);
+    pos.xy -= uPointerNdc * parallaxFactor;
 
     vec4 mvPos = modelViewMatrix * vec4(pos, 1.0);
     gl_Position = projectionMatrix * mvPos;
@@ -564,19 +526,23 @@ const AstraGalaxyRig: React.FC<{ worldRef: React.MutableRefObject<SpatialWorldSt
   const spiralGroupRef = useRef<THREE.Group>(null);
   const voidMeshRef = useRef<THREE.Mesh>(null);
   const coreMeshRef = useRef<THREE.Mesh>(null);
-  const armMistRef = useRef<THREE.Points>(null);
   const spiralStarsRef = useRef<THREE.Points>(null);
   const bgStarsRef = useRef<THREE.Points>(null);
   const hasSeededRef = useRef(false);
 
+  const pointerRef = useRef({ ndcX: 0, ndcY: 0, hasMoved: false });
   const pendingClickRef = useRef<{ ndcX: number; ndcY: number } | null>(null);
 
   const smooth = useRef({
     ndcX: 0,
     ndcY: 0,
-    velX: 0,
-    velY: 0,
+    prevRawNdcX: 0,
+    prevRawNdcY: 0,
     wakeVel: new THREE.Vector2(0, 0),
+    pointerSpeed: 0,
+    spinMomentum: 0,
+    spinAngle: 0,
+    spinShear: 0,
     scroll: 0,
     workspaceMix: 0,
     spiralPresence: 1,
@@ -595,14 +561,14 @@ const AstraGalaxyRig: React.FC<{ worldRef: React.MutableRefObject<SpatialWorldSt
 
   // Pre-allocated color & math scratchpads
   const voidCenterColor = useMemo(() => new THREE.Color('#000000'), []);
-  const voidEdgeColor = useMemo(() => new THREE.Color('#020307'), []);
+  const voidEdgeColor = useMemo(() => new THREE.Color('#010205'), []);
   const iceBlueColor = useMemo(() => new THREE.Color('#d8ecff'), []);
   const warmGoldColor = useMemo(() => new THREE.Color('#ffe0b2'), []);
 
   const bgColor = useMemo(() => new THREE.Color('#000000'), []);
   const targetBgColor = useMemo(() => new THREE.Color('#000000'), []);
-  const midColor = useMemo(() => new THREE.Color('#020307'), []);
-  const targetMidColor = useMemo(() => new THREE.Color('#020307'), []);
+  const midColor = useMemo(() => new THREE.Color('#010205'), []);
+  const targetMidColor = useMemo(() => new THREE.Color('#010205'), []);
   const primaryColor = useMemo(() => new THREE.Color('#7dd3fc'), []);
   const targetPrimaryColor = useMemo(() => new THREE.Color('#7dd3fc'), []);
 
@@ -624,7 +590,7 @@ const AstraGalaxyRig: React.FC<{ worldRef: React.MutableRefObject<SpatialWorldSt
     return s - Math.floor(s);
   };
 
-  // Clamped tightly to [-1.5, 1.5] so spiral coils remain separated by pitch-black gaps
+  // Clamped tightly to [-1.5, 1.5] so spiral coils remain separated by crisp pitch-black gaps
   const gaussianPair = (u1Raw: number, u2Raw: number): [number, number] => {
     const u1 = Math.max(1e-6, u1Raw);
     const r = Math.sqrt(-2.0 * Math.log(u1));
@@ -635,56 +601,31 @@ const AstraGalaxyRig: React.FC<{ worldRef: React.MutableRefObject<SpatialWorldSt
     ];
   };
 
-  // Capture exact click/tap coordinates for expanding shockwave ripple
+  // Direct pointermove & pointerdown listeners inside GlobalSpatialCanvas for true per-frame velocity & ripples
   useEffect(() => {
     if (typeof window === 'undefined') return;
+    const onPointerMove = (e: PointerEvent) => {
+      pointerRef.current.ndcX = (e.clientX / Math.max(1, window.innerWidth)) * 2 - 1;
+      pointerRef.current.ndcY = -((e.clientY / Math.max(1, window.innerHeight)) * 2 - 1);
+      pointerRef.current.hasMoved = true;
+    };
     const onPointerDown = (e: PointerEvent) => {
       const ndcX = (e.clientX / Math.max(1, window.innerWidth)) * 2 - 1;
       const ndcY = -((e.clientY / Math.max(1, window.innerHeight)) * 2 - 1);
+      pointerRef.current.ndcX = ndcX;
+      pointerRef.current.ndcY = ndcY;
+      pointerRef.current.hasMoved = true;
       pendingClickRef.current = { ndcX, ndcY };
     };
+    window.addEventListener('pointermove', onPointerMove, { passive: true });
     window.addEventListener('pointerdown', onPointerDown, { passive: true });
-    return () => window.removeEventListener('pointerdown', onPointerDown);
+    return () => {
+      window.removeEventListener('pointermove', onPointerMove);
+      window.removeEventListener('pointerdown', onPointerDown);
+    };
   }, []);
 
-  // Ultra-tight, very low-alpha ridge beads (zero muddy blue cloud between coils)
-  const armMistGeo = useMemo(() => {
-    const count = 480;
-    const positions = new Float32Array(count * 3);
-    const arms = new Float32Array(count);
-    const ts = new Float32Array(count);
-    const crossOffsets = new Float32Array(count);
-    const alongOffsets = new Float32Array(count);
-    const sizes = new Float32Array(count);
-    const brightnesses = new Float32Array(count);
-
-    for (let i = 0; i < count; i++) {
-      const r1 = hash01(i * 15.73 + 2.1);
-      const r2 = hash01(i * 41.29 + 6.7);
-      const r3 = hash01(i * 73.11 + 9.4);
-      const r4 = hash01(i * 27.91 + 4.3);
-      const [gCross, gAlong] = gaussianPair(r2, r3);
-
-      arms[i] = i % 3 === 0 ? 1.0 : 0.0;
-      ts[i] = Math.pow(r1, 1.35) * 0.9;
-      crossOffsets[i] = gCross;
-      alongOffsets[i] = gAlong * 0.45;
-      sizes[i] = 2.0 + r4 * 2.5;
-      brightnesses[i] = 0.45 + 0.55 * Math.pow(1.0 - ts[i] * 0.7, 1.2);
-    }
-
-    const geo = new THREE.BufferGeometry();
-    geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
-    geo.setAttribute('aArm', new THREE.BufferAttribute(arms, 1));
-    geo.setAttribute('aT', new THREE.BufferAttribute(ts, 1));
-    geo.setAttribute('aCross', new THREE.BufferAttribute(crossOffsets, 1));
-    geo.setAttribute('aAlong', new THREE.BufferAttribute(alongOffsets, 1));
-    geo.setAttribute('aSize', new THREE.BufferAttribute(sizes, 1));
-    geo.setAttribute('aBrightness', new THREE.BufferAttribute(brightnesses, 1));
-    return geo;
-  }, []);
-
-  // 4,200 high-contrast spiral beads + micro-dust + 280 tight core stars + 5 diffraction flares
+  // 4,200 high-contrast spiral stars (~66% micro-dust, ~34% pearl beads) + 280 core stars + 5 flares
   const spiralStarGeo = useMemo(() => {
     const count = 4200;
     const bulgeCount = 280;
@@ -715,7 +656,6 @@ const AstraGalaxyRig: React.FC<{ worldRef: React.MutableRefObject<SpatialWorldSt
       bulges[i] = isBulge ? 1.0 : 0.0;
 
       if (isBulge) {
-        // Tight compact core sparkle stars (max radius ~0.26, gentle brightness 0.22-0.52)
         const phi = r1 * Math.PI * 2.0;
         const cosTheta = r2 * 2.0 - 1.0;
         const sinTheta = Math.sqrt(Math.max(0.0, 1.0 - cosTheta * cosTheta));
@@ -738,18 +678,19 @@ const AstraGalaxyRig: React.FC<{ worldRef: React.MutableRefObject<SpatialWorldSt
         const u = (i - bulgeCount) / (count - bulgeCount);
 
         arms[i] = armIdx;
-        // Main "6" arm keeps solid star density all the way across the sweeping top arch (t -> 0.96)
-        ts[i] = armIdx < 0.5 ? Math.pow(u, 1.08) * 0.965 : Math.pow(u, 1.25) * 0.8;
+        // Compensate u -> t = pow(u, 0.64) inverse so static density stays smooth up to t=0.965
+        const tBase = armIdx < 0.5 ? Math.pow(u, 1.08) * 0.965 : Math.pow(u, 1.25) * 0.8;
+        ts[i] = Math.pow(Math.min(0.999, tBase), 1.0 / 0.64);
 
         crossOffsets[i] = gCross;
         alongOffsets[i] = gAlong;
         temps[i] = r4;
 
-        // 2 optical tiers: ~68% crisp micro-dust pinpoints, ~32% bright luminous pearl beads (2.2..4.8)
-        const isPearlBead = r5 > 0.68;
+        // 2 optical tiers: ~66% crisp micro-dust pinpoints, ~34% bright luminous pearl beads
+        const isPearlBead = r5 > 0.66;
         sizes[i] = isPearlBead
-          ? 2.2 + Math.pow((r5 - 0.68) / 0.32, 1.35) * 2.6
-          : 0.78 + Math.pow(r5 / 0.68, 2.0) * 0.75;
+          ? 2.15 + Math.pow((r5 - 0.66) / 0.34, 1.35) * 2.6
+          : 0.75 + Math.pow(r5 / 0.66, 2.0) * 0.73;
         brightnesses[i] = isPearlBead
           ? 0.82 + r6 * 0.18
           : 0.42 + Math.pow(r6, 1.5) * 0.48;
@@ -759,9 +700,9 @@ const AstraGalaxyRig: React.FC<{ worldRef: React.MutableRefObject<SpatialWorldSt
       spikes[i] = 0.0;
     }
 
-    // 5 delicate 4-point diffraction-flare hero stars along brightest bends & upper arch
+    // 5 razor-thin 4-point diffraction-flare hero stars along brightest bends & upper arch
     const heroIndices = [520, 1240, 2050, 2940, 3820];
-    const heroTs = [0.26, 0.44, 0.62, 0.78, 0.91];
+    const heroTs = [0.24, 0.42, 0.58, 0.76, 0.91];
     const heroArms = [1.0, 0.0, 1.0, 0.0, 0.0];
     const heroCross = [0.06, -0.08, 0.04, -0.06, 0.04];
     heroIndices.forEach((idx, k) => {
@@ -841,7 +782,7 @@ const AstraGalaxyRig: React.FC<{ worldRef: React.MutableRefObject<SpatialWorldSt
           uVoidCenter: { value: voidCenterColor },
           uVoidEdge: { value: voidEdgeColor },
           uBgColor: { value: new THREE.Color('#000000') },
-          uMidColor: { value: new THREE.Color('#020307') },
+          uMidColor: { value: new THREE.Color('#010205') },
           uColorPrimary: { value: new THREE.Color('#7dd3fc') },
         },
       }),
@@ -869,29 +810,6 @@ const AstraGalaxyRig: React.FC<{ worldRef: React.MutableRefObject<SpatialWorldSt
     [iceBlueColor]
   );
 
-  const armMistMat = useMemo(
-    () =>
-      new THREE.ShaderMaterial({
-        vertexShader: ASTRA_ARM_CLUSTER_VERTEX_SHADER,
-        fragmentShader: ASTRA_ARM_CLUSTER_FRAGMENT_SHADER,
-        transparent: true,
-        depthWrite: false,
-        toneMapped: false,
-        blending: THREE.AdditiveBlending,
-        uniforms: {
-          uPhase: { value: 0 },
-          uScroll: { value: 0 },
-          uSpiralPresence: { value: 1.0 },
-          uWorkspaceMix: { value: 0 },
-          uPixelRatio: { value: 1.0 },
-          uIceBlue: { value: iceBlueColor },
-          uColorPrimary: { value: new THREE.Color('#7dd3fc') },
-          uIsDark: { value: 1.0 },
-        },
-      }),
-    [iceBlueColor]
-  );
-
   const spiralStarMat = useMemo(
     () =>
       new THREE.ShaderMaterial({
@@ -903,6 +821,8 @@ const AstraGalaxyRig: React.FC<{ worldRef: React.MutableRefObject<SpatialWorldSt
         blending: THREE.AdditiveBlending,
         uniforms: {
           uPhase: { value: 0 },
+          uSpinAngle: { value: 0 },
+          uSpinShear: { value: 0 },
           uScroll: { value: 0 },
           uSpiralPresence: { value: 1.0 },
           uWorkspaceMix: { value: 0 },
@@ -912,6 +832,7 @@ const AstraGalaxyRig: React.FC<{ worldRef: React.MutableRefObject<SpatialWorldSt
           uPixelRatio: { value: 1.0 },
           uPointerWorld: { value: new THREE.Vector2(0, 0) },
           uPointerVel: { value: new THREE.Vector2(0, 0) },
+          uPointerSpeed: { value: 0 },
           uRippleOrigin: { value: new THREE.Vector2(0, -0.58) },
           uRippleAge: { value: 10 },
           uRippleActive: { value: 0 },
@@ -938,6 +859,7 @@ const AstraGalaxyRig: React.FC<{ worldRef: React.MutableRefObject<SpatialWorldSt
           uScroll: { value: 0 },
           uWorkspaceMix: { value: 0 },
           uPixelRatio: { value: 1.0 },
+          uPointerNdc: { value: new THREE.Vector2(0, 0) },
           uIceBlue: { value: iceBlueColor },
           uWarmGold: { value: warmGoldColor },
           uIsDark: { value: 1.0 },
@@ -950,24 +872,20 @@ const AstraGalaxyRig: React.FC<{ worldRef: React.MutableRefObject<SpatialWorldSt
     return () => {
       voidGeo.dispose();
       coreGeo.dispose();
-      armMistGeo.dispose();
       spiralStarGeo.dispose();
       bgStarGeo.dispose();
       voidMat.dispose();
       coreMat.dispose();
-      armMistMat.dispose();
       spiralStarMat.dispose();
       bgStarMat.dispose();
     };
   }, [
     voidGeo,
     coreGeo,
-    armMistGeo,
     spiralStarGeo,
     bgStarGeo,
     voidMat,
     coreMat,
-    armMistMat,
     spiralStarMat,
     bgStarMat,
   ]);
@@ -976,6 +894,9 @@ const AstraGalaxyRig: React.FC<{ worldRef: React.MutableRefObject<SpatialWorldSt
     const dt = Math.min(delta, 0.05);
     const w = worldRef.current;
     const s = smooth.current;
+
+    const rawNdcX = pointerRef.current.hasMoved ? pointerRef.current.ndcX : w.ndcX;
+    const rawNdcY = pointerRef.current.hasMoved ? pointerRef.current.ndcY : w.ndcY;
 
     if (!hasSeededRef.current) {
       hasSeededRef.current = true;
@@ -987,8 +908,10 @@ const AstraGalaxyRig: React.FC<{ worldRef: React.MutableRefObject<SpatialWorldSt
           : w.hoveredModule || w.activeModule;
       const initPalette = MODULE_PALETTES[initModule];
 
-      s.ndcX = w.ndcX;
-      s.ndcY = w.ndcY;
+      s.ndcX = rawNdcX;
+      s.ndcY = rawNdcY;
+      s.prevRawNdcX = rawNdcX;
+      s.prevRawNdcY = rawNdcY;
       s.scroll = w.scrollProgress;
       s.workspaceMix = w.mode === 'tool' ? 1 : 0;
       const initScrollT = Math.min(1, Math.max(0, (s.scroll - 0.02) / 0.22));
@@ -997,31 +920,54 @@ const AstraGalaxyRig: React.FC<{ worldRef: React.MutableRefObject<SpatialWorldSt
       s.waveSpeed = initPalette.waveSpeed;
 
       bgColor.set(w.isDark ? '#000000' : initPalette.fogLight);
-      midColor.set(w.isDark ? '#020307' : initPalette.midLight);
+      midColor.set(w.isDark ? '#010205' : initPalette.midLight);
       primaryColor.set(initPalette.primary);
     }
 
-    const ptrEase = 1 - Math.exp(-7.5 * dt);
-    s.ndcX += (w.ndcX - s.ndcX) * ptrEase;
-    s.ndcY += (w.ndcY - s.ndcY) * ptrEase;
-    s.velX += (w.velX - s.velX) * (1 - Math.exp(-10.0 * dt));
-    s.velY += (w.velY - s.velY) * (1 - Math.exp(-10.0 * dt));
+    // Real per-frame pointer NDC velocity (independent of pre-decayed w.velX/w.velY)
+    const safeDt = Math.max(0.004, dt);
+    const instVelX = THREE.MathUtils.clamp((rawNdcX - s.prevRawNdcX) / safeDt, -5.0, 5.0);
+    const instVelY = THREE.MathUtils.clamp((rawNdcY - s.prevRawNdcY) / safeDt, -5.0, 5.0);
+    s.prevRawNdcX = rawNdcX;
+    s.prevRawNdcY = rawNdcY;
 
-    // Silky elastic wake velocity: rises quickly on cursor sweep, springs back smoothly
-    const wakeRise = 1 - Math.exp(-14.0 * dt);
-    s.wakeVel.x += (w.velX - s.wakeVel.x) * wakeRise;
-    s.wakeVel.y += (w.velY - s.wakeVel.y) * wakeRise;
-    s.wakeVel.multiplyScalar(Math.exp(-3.8 * dt));
+    const ptrEase = 1 - Math.exp(-7.5 * dt);
+    s.ndcX += (rawNdcX - s.ndcX) * ptrEase;
+    s.ndcY += (rawNdcY - s.ndcY) * ptrEase;
+
+    // Velocity-driven wake & bloom vector: responsive attack, smooth spring recovery
+    const wakeIntake = 1 - Math.exp(-12.0 * dt);
+    s.wakeVel.x += (instVelX * 0.48 - s.wakeVel.x) * wakeIntake;
+    s.wakeVel.y += (instVelY * 0.48 - s.wakeVel.y) * wakeIntake;
+    s.wakeVel.multiplyScalar(Math.exp(-4.0 * dt));
+    const targetSpeed = Math.min(2.6, Math.hypot(s.wakeVel.x, s.wakeVel.y));
+    s.pointerSpeed += (targetSpeed - s.pointerSpeed) * (1 - Math.exp(-10.0 * dt));
+
+    // Angular momentum impulse from sweeping cursor around galactic center
+    const relX = rawNdcX - nucleusNdc.x;
+    const relY = rawNdcY - nucleusNdc.y;
+    const crossTorque = relX * instVelY - relY * instVelX;
+    const horizSweep = -instVelX * 0.35;
+    const torque = THREE.MathUtils.clamp(
+      (crossTorque * 0.65 + horizSweep * 0.25) * (1 - s.workspaceMix * 0.8),
+      -3.0,
+      3.0
+    );
+    s.spinMomentum = THREE.MathUtils.clamp(
+      s.spinMomentum + torque * (1 - Math.exp(-5.5 * dt)) * 0.45,
+      -2.2,
+      2.2
+    );
+    s.spinMomentum *= Math.exp(-1.4 * dt);
+    s.spinAngle += s.spinMomentum * dt;
+    s.spinShear += (s.spinMomentum - s.spinShear) * (1 - Math.exp(-4.5 * dt));
+    s.spinShear *= Math.exp(-1.4 * dt);
 
     s.scroll += (w.scrollProgress - s.scroll) * (1 - Math.exp(-4.5 * dt));
-
-    w.velX *= Math.exp(-6.0 * dt);
-    w.velY *= Math.exp(-6.0 * dt);
     w.impulse *= Math.exp(-3.0 * dt);
     w.pulse *= Math.exp(-2.6 * dt);
 
-    const speedEnergy = Math.min(1.0, Math.hypot(s.velX, s.velY) * 0.4);
-    const targetRipple = Math.min(1.4, speedEnergy + w.impulse * 0.85 + w.pulse * 0.65);
+    const targetRipple = Math.min(1.4, s.pointerSpeed * 0.45 + w.impulse * 0.85 + w.pulse * 0.65);
     s.ripple += (targetRipple - s.ripple) * (1 - Math.exp(-5.0 * dt));
 
     const targetWorkspace = w.mode === 'tool' ? 1 : 0;
@@ -1049,7 +995,7 @@ const AstraGalaxyRig: React.FC<{ worldRef: React.MutableRefObject<SpatialWorldSt
     const colorEase = 1 - Math.exp(-2.8 * dt);
 
     targetBgColor.set(w.isDark ? '#000000' : palette.fogLight);
-    targetMidColor.set(w.isDark ? '#020307' : palette.midLight);
+    targetMidColor.set(w.isDark ? '#010205' : palette.midLight);
     targetPrimaryColor.set(palette.primary);
 
     bgColor.lerp(targetBgColor, colorEase);
@@ -1065,7 +1011,7 @@ const AstraGalaxyRig: React.FC<{ worldRef: React.MutableRefObject<SpatialWorldSt
     const activitySpeed = 1.0 + s.drag * 0.35 + s.proc * 0.6 + w.pulse * 0.4;
     s.wavePhase += dt * s.waveSpeed * calmFactor * activitySpeed;
 
-    // Smooth 3D spiral tilt toward cursor NDC
+    // 3-layer depth parallax: subtle 3D spiral tilt toward cursor NDC
     const tiltEase = 1 - Math.exp(-5.5 * dt);
     const targetTiltY = s.ndcX * 0.16 * (1 - s.workspaceMix * 0.65);
     const targetTiltX = -s.ndcY * 0.12 * (1 - s.workspaceMix * 0.65);
@@ -1153,22 +1099,12 @@ const AstraGalaxyRig: React.FC<{ worldRef: React.MutableRefObject<SpatialWorldSt
       cMat.uniforms.uColorPrimary.value.copy(primaryColor);
     }
 
-    if (armMistRef.current) {
-      const amMat = armMistRef.current.material as THREE.ShaderMaterial;
-      amMat.blending = w.isDark ? THREE.AdditiveBlending : THREE.NormalBlending;
-      amMat.uniforms.uPhase.value = s.wavePhase;
-      amMat.uniforms.uScroll.value = s.scroll;
-      amMat.uniforms.uSpiralPresence.value = s.spiralPresence;
-      amMat.uniforms.uWorkspaceMix.value = s.workspaceMix;
-      amMat.uniforms.uPixelRatio.value = dpr;
-      amMat.uniforms.uColorPrimary.value.copy(primaryColor);
-      amMat.uniforms.uIsDark.value = isDarkVal;
-    }
-
     if (spiralStarsRef.current) {
       const sMat = spiralStarsRef.current.material as THREE.ShaderMaterial;
       sMat.blending = w.isDark ? THREE.AdditiveBlending : THREE.NormalBlending;
       sMat.uniforms.uPhase.value = s.wavePhase;
+      sMat.uniforms.uSpinAngle.value = s.spinAngle;
+      sMat.uniforms.uSpinShear.value = s.spinShear;
       sMat.uniforms.uScroll.value = s.scroll;
       sMat.uniforms.uSpiralPresence.value = s.spiralPresence;
       sMat.uniforms.uWorkspaceMix.value = s.workspaceMix;
@@ -1178,6 +1114,7 @@ const AstraGalaxyRig: React.FC<{ worldRef: React.MutableRefObject<SpatialWorldSt
       sMat.uniforms.uPixelRatio.value = dpr;
       sMat.uniforms.uPointerWorld.value.copy(s.pointerWorld);
       sMat.uniforms.uPointerVel.value.copy(s.wakeVel);
+      sMat.uniforms.uPointerSpeed.value = s.pointerSpeed;
       sMat.uniforms.uRippleOrigin.value.copy(s.rippleOrigin);
       sMat.uniforms.uRippleAge.value = s.rippleAge;
       sMat.uniforms.uRippleActive.value = s.rippleActive;
@@ -1191,6 +1128,7 @@ const AstraGalaxyRig: React.FC<{ worldRef: React.MutableRefObject<SpatialWorldSt
       bMat.uniforms.uScroll.value = s.scroll;
       bMat.uniforms.uWorkspaceMix.value = s.workspaceMix;
       bMat.uniforms.uPixelRatio.value = dpr;
+      bMat.uniforms.uPointerNdc.value.set(s.ndcX, s.ndcY);
       bMat.uniforms.uIsDark.value = isDarkVal;
     }
   });
@@ -1219,16 +1157,7 @@ const AstraGalaxyRig: React.FC<{ worldRef: React.MutableRefObject<SpatialWorldSt
           renderOrder={-5}
         />
 
-        {/* Layer 3: Ultra-Tight Low-Alpha Spiral Ridge Beads */}
-        <points
-          ref={armMistRef}
-          geometry={armMistGeo}
-          material={armMistMat}
-          frustumCulled={false}
-          renderOrder={-4}
-        />
-
-        {/* Layer 4: High-Contrast Pearl Beads, Micro-Dust & 4-Point Diffraction Flares */}
+        {/* Layer 3: Differential Spiral Starfield + Pearl Beads + 4-Point Diffraction Flares */}
         <points
           ref={spiralStarsRef}
           geometry={spiralStarGeo}
@@ -1238,7 +1167,7 @@ const AstraGalaxyRig: React.FC<{ worldRef: React.MutableRefObject<SpatialWorldSt
         />
       </group>
 
-      {/* Layer 5: Multi-Depth Deep-Space Background Stars */}
+      {/* Layer 4: Multi-Depth Background Stars with Slower Parallax */}
       <points ref={bgStarsRef} geometry={bgStarGeo} material={bgStarMat} renderOrder={-1} />
     </>
   );

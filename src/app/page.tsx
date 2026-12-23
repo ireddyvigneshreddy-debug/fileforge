@@ -261,18 +261,8 @@ export default function HomePage() {
         {/* Subtle Editorial Scrim over Root Persistent 3D World */}
         <div
           aria-hidden="true"
-          className="absolute inset-0 z-0 pointer-events-none bg-gradient-to-b from-[#060609]/15 via-transparent to-[#060609]/45"
+          className="absolute inset-0 z-0 pointer-events-none bg-gradient-to-b from-transparent via-transparent to-[#000000]/35"
         />
-
-        {/* Living Breathing Prism Aura + Orbital Rings behind Hero */}
-        <div
-          aria-hidden="true"
-          className="pointer-events-none absolute left-1/2 top-[44%] w-[min(90vw,680px)] h-[min(90vw,680px)] -translate-x-1/2 -translate-y-1/2 z-0"
-        >
-          <div className="absolute left-1/2 top-1/2 w-full h-full rounded-full bg-[radial-gradient(circle,rgba(125,211,252,0.16)_0%,rgba(165,180,252,0.08)_42%,transparent_72%)] blur-2xl animate-aura-breathe" />
-          <div className="absolute inset-10 rounded-full border border-[#7dd3fc]/10 border-dashed animate-orbit-slow" />
-          <div className="absolute inset-24 rounded-full border border-[#a5b4fc]/10 animate-orbit-reverse" />
-        </div>
 
         <div aria-hidden="true" className="h-2" />
 
