@@ -33,13 +33,13 @@ class SpatialWebGLErrorBoundary extends Component<
 const SpatialAtmosphereFallback: React.FC = () => (
   <div
     aria-hidden="true"
-    className="fixed inset-0 pointer-events-none z-0 overflow-hidden bg-[#eceae3] dark:bg-[rgb(6,6,9)] transition-colors duration-300"
+    className="fixed inset-0 pointer-events-none z-0 overflow-hidden bg-[#eceae3] dark:bg-[#010205] transition-colors duration-300"
   >
     <div
-      className="absolute -top-28 left-1/2 -translate-x-1/2 w-[780px] h-[540px] rounded-full opacity-25 dark:opacity-35 blur-[130px]"
+      className="absolute -top-28 left-1/2 -translate-x-1/2 w-[780px] h-[540px] rounded-full opacity-25 dark:opacity-15 blur-[130px]"
       style={{
         background:
-          'radial-gradient(circle, rgba(125, 211, 252, 0.28) 0%, rgba(165, 180, 252, 0.16) 44%, transparent 74%)',
+          'radial-gradient(circle, rgba(125, 211, 252, 0.24) 0%, rgba(165, 180, 252, 0.12) 44%, transparent 74%)',
       }}
     />
     <div className="absolute inset-0 studio-grain" />
